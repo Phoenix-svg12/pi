@@ -38,6 +38,7 @@ function setupHarness(): ExtensionHarness {
 			handlers.set(event, handler);
 			return () => {};
 		},
+		registerTool() {},
 	} as unknown as ExtensionAPI;
 	incidentExtension(pi);
 	return { flags, handlers, pi };

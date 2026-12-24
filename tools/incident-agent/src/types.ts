@@ -79,3 +79,90 @@ export interface IncidentConfig {
 }
 
 export type ConfigLoadResult = { ok: true; config: IncidentConfig } | { ok: false; errors: string[] };
+
+export interface LogLocator {
+	line: number;
+}
+
+export interface MetricLocator {
+	line: number;
+	metric: string;
+	labels: Record<string, unknown>;
+	ts: string;
+}
+
+export interface ChangeLocator {
+	line: number;
+	commit: string;
+}
+
+interface EvidenceRefBase {
+	source: string;
+	snippetHash: string;
+	excerpt: string;
+	verifiedExcerpt?: string;
+}
+
+export type EvidenceRef =
+	| (EvidenceRefBase & { kind: "log"; locator: LogLocator })
+	| (EvidenceRefBase & { kind: "metric"; locator: MetricLocator })
+	| (EvidenceRefBase & { kind: "change"; locator: ChangeLocator });
+
+export interface Anomaly {
+	kind: string;
+	summary: string;
+	windowStart: string | null;
+	windowEnd: string | null;
+	evidenceRefs: EvidenceRef[];
+}
+
+export type DiagnosticToolName = "log_parse" | "log_anomaly";
+export type DiagnosticEndpoint = "/parse" | "/anomaly";
+export type DiagnosticServiceStatus = "ok" | "error" | "timeout" | "circuit_open";
+export type DiagnosticErrorKind =
+	| "conn_refused"
+	| "timeout"
+	| "invalid_json"
+	| "contract"
+	| "auth"
+	| "param"
+	| "none";
+export type CircuitState = "closed" | "half_open" | "open";
+export type TerminalStatus = "ok" | "error" | "blocked" | "timeout" | "circuit_open";
+
+export interface DiagnosticServiceInfo {
+	status: DiagnosticServiceStatus;
+	errorKind: DiagnosticErrorKind;
+	uncertain: boolean;
+	timeoutAttempts: number;
+	circuitState: CircuitState;
+}
+
+export interface DiagnosticPayload {
+	schemaVersion: 1;
+	found: boolean;
+	source: string;
+	anomalies: Anomaly[];
+	evidenceRefs: EvidenceRef[];
+	/** Present on /parse responses only. */
+	format?: string;
+	totalLines?: number;
+	recordCount?: number;
+}
+
+export interface DiagnosticToolDetails {
+	schemaVersion: 1;
+	tool: DiagnosticToolName;
+	source: string;
+	found: boolean;
+	evidenceRefs: EvidenceRef[];
+	service: DiagnosticServiceInfo;
+}
+
+export interface DiagnosticRequestBody {
+	caseToken: string;
+	path: string;
+	runId: string;
+	/** Absent only for the no-idempotency-key retry-matrix path; tools always set runId + ":" + toolCallId. */
+	idempotencyKey?: string;
+}

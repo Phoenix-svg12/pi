@@ -44,3 +44,45 @@ real `rm -rf`:
 
 Policy status is written to stderr and the `trace.policyAuditPath` JSONL only;
 stdout remains parseable JSONL in `--mode json`.
+
+## P3b tests and integration smoke
+
+Run the extension unit tests (including P1 regressions and the real-service
+integration tests that spawn `.venv/Scripts/python.exe -m app.main` on a
+temporary loopback port and clean up the process and temp directories):
+
+```bash
+node node_modules/vitest/dist/cli.js --run --config tools/incident-agent/vitest.config.ts
+```
+
+Typecheck the extension:
+
+```bash
+node node_modules/typescript/bin/tsc --noEmit -p tools/incident-agent/tsconfig.json
+```
+
+Non-interactive real-pi P3b smoke (uses the global pi 1.11.0 binary and injects
+the Windows User `DEEPSEEK_API_KEY` without printing it):
+
+```bash
+node tools/incident-agent/scripts/run-p3b-smoke.mjs
+```
+
+The script copies `fixtures/incidents/case-01` into a temporary run directory,
+starts the P3a diagnostic service in the background on a loopback port with a
+per-run `caseToken`, waits for `/health`, runs global pi with
+`-e tools/incident-agent/src/index.ts --no-extensions -p --mode json`, and
+verifies:
+
+- the model actually calls `log_parse` and/or `log_anomaly` and gets normal
+  results with evidence refs;
+- `trace.rawRunJsonlPath` has one valid terminal record per tool call with the
+  contracts.md section 5.2 fields, `seq` from 1, and status/errorKind pairs from
+  section 5.3;
+- an induced `bash` `env` call is blocked by P1 and still appears in the trace
+  as `blocked`/`none` with `durationMs: null`;
+- `caseToken` and the API key never appear in stdout, stderr, trace, or audit.
+
+Raw outputs and the service PID/port are written under `artifacts/raw/p3b/`
+(gitignored), and the Python service plus temporary run directory are removed
+at the end of the run.

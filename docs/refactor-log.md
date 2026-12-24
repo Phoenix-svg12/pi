@@ -217,3 +217,128 @@ async def request_validation_handler(request, exc):
 ### 6. 后续修正
 
 （暂无）
+
+## P3b — pi 侧诊断工具接入、失败兜底/熔断与终态事件导出
+
+日期：2026-12-24
+分支：`feat/incident-triage`
+范围：`tools/incident-agent/`（P3b-1、P3b-2、P3b-3）。未修改 P3a Python 服务代码；未改 P1 策略规则；`src/trace/markers.ts` 直接复用已有 `setMarker`/`consumeMarker`，无需改动。
+
+### 1. 改了什么
+
+- 诊断 HTTP 客户端与熔断：`tools/incident-agent/src/service/client.ts`（新增）
+  - 按字段显式构造四字段 wire body `{caseToken, path, runId, idempotencyKey}`，丢弃调用方对象上的未声明字段；`idempotencyKey` 可缺省以覆盖无键重试矩阵分支（工具调用始终带 `runId + ":" + toolCallId`）。
+  - 单次尝试超时信号每次重建 `AbortController` + 计时器，并与外部 `AbortSignal` 手动合并（任一触发即中止、finally 清理监听与计时器）；每次尝试单独计数 `timeoutAttempts`。
+  - 重试矩阵：`conn_refused`/连接失败（含 `ECONNRESET`/`EPIPE`）最多重试 1 次；带幂等键的 timeout 与 HTTP 5xx 最多重试 1 次；无键 timeout/5xx 只发 1 次并标 `uncertain`；400→`param`、401→`auth`、409/其他→`contract`、非法 JSON/响应结构不符→`invalid_json`、外部 abort→`contract`，这些均不重试；总尝试数硬上限 2（`P3_RETRY_ENABLED=false` 时为 1）。
+  - TS 侧校验 `/parse` 与 `/anomaly` 响应结构及 `EvidenceRef`（`kind`、`source`、locator 字段、64 位小写 `snippetHash`、`excerpt`），非法响应不抛进程异常，降级为结构化失败。
+  - 熔断器按客户端实例（对应本次运行的 `baseUrl`）维护 `closed/half_open/open`；只把终态 `conn_refused`/`timeout`/5xx 计入连续失败，鉴权/参数/契约/非法 JSON 不计入；达到阈值在窗口内打开，冷却后单个半开探针成功关闭、失败重新打开；`P3_CIRCUIT_BREAKER_ENABLED=false` 恒为 closed。
+- 诊断工具注册：`tools/incident-agent/src/tools/diagnostic.ts`（新增）
+  - 注册 `log_parse`（`/parse`）与 `log_anomaly`（`/anomaly`），模型可见 TypeBox schema 仅为 `{ path: string }` 且 `additionalProperties: false`；`execute` 显式从 runtime 取 `caseToken`、`runId` 并构造 `idempotencyKey = runId + ":" + toolCallId`，不使用 `...params`。
+  - 返回 `{ content, details, isError }`：成功时 `details` 为契约 §4 形状并携带 P3a 的 `evidenceRefs` 与服务状态，文本含异常与结构化 JSON；失败时 `details.evidenceRefs=[]`，文本给出 `status/errorKind/uncertain/timeoutAttempts/circuitState`，预算耗尽时提示 `uncertain`（事件 `status` 绝不写 `uncertain`）。
+  - 本地熔断打开时工具内直接返回 `circuit_open`（不发 HTTP）并通过 `setMarker(runId, toolCallId, "circuit_open")` 通知终态导出器。
+- 单写入者终态事件导出：`tools/incident-agent/src/trace/terminal.ts`（新增）
+  - 在 `tool_execution_end` 单出口写出每 run 一份 JSONL；`seq` 从 1 严格递增；`startTs` 为 epoch 毫秒整数；`durationMs` 在事件无该属性时写 `null`（不补 0）；`argsHash` 为递归排序键的 canonical JSON SHA-256；`argsSummary` 复用 P1 `buildArgsSummary` 脱敏（仅工具名、参数键名与长度、路径 basename，敏感键值 `***`，不含完整命令、`caseToken` 或 Key）。
+  - 消费 P1/熔断 marker：`blocked` → `blocked/none`、`circuit_open` → `circuit_open/none`；诊断工具从 `details.service` 映射 `ok`、`timeout/timeout`、`error/<errorKind>`、`circuit_open`；非诊断工具失败按契约归为 `error/contract`；完整输出契约 §5.2 的 15 个字段并保证 `status/errorKind` 组合合法。
+- 扩展接线：`tools/incident-agent/src/index.ts`、`src/types.ts`
+  - `session_start` 创建诊断客户端与终态导出器并捕获 `sessionId`；工厂注册两个诊断工具；注册 `tool_execution_start/end` 记录起止并写 trace；P1 `tool_call` 与审计逻辑保持不变。
+  - `types.ts` 增加 `EvidenceRef`、`Anomaly`、`DiagnosticPayload`、`DiagnosticToolDetails`、`DiagnosticRequestBody` 等契约类型。
+- 测试与文档/脚本：
+  - `tools/incident-agent/test/service-client.test.ts`（24 个用例：重试矩阵、无键路径、每次尝试新 timeout 信号、外部 abort、响应校验、熔断累计/半开/窗口/禁用/不计入错误）
+  - `tools/incident-agent/test/diagnostic-tools.test.ts`（10 个用例：schema、字段注入、成功/失败/details、熔断 marker、非法 JSON、无效 runtime、外部 abort）
+  - `tools/incident-agent/test/trace-terminal.test.ts`（10 个用例：字段/哈希/脱敏/seq/完成序、P1 block 与 circuit_open marker、终态映射、扩展事件接线四类场景）
+  - `tools/incident-agent/test/integration-service.test.ts`（启动真实 P3a uvicorn 子进程：工具执行、evidenceRefs、trace 两条记录、停服后 `conn_refused` 结构化结果与清理）
+  - `tools/incident-agent/test/diagnostic-support.ts`（本地临时 HTTP 故障注入服务与契约响应夹具）
+  - `tools/incident-agent/scripts/run-p3b-smoke.mjs`（真实全局 pi + 后台 P3a 服务非交互 smoke）
+  - `tools/incident-agent/test/README.md`、`tools/incident-agent/test/e2e-p1.test.ts`（仅给 P1 测试假 pi 增加 `registerTool() {}` 空实现，P1 断言未改）
+
+关键片段（工具显式构造 body 与终态导出器消费/分类，节选）：
+
+```ts
+const body: DiagnosticRequestBody = {
+  caseToken: runtime.caseToken,
+  path: params.path,
+  runId: runtime.runId,
+  idempotencyKey: `${runtime.runId}:${toolCallId}`,
+};
+const outcome = await runtime.client.send(definition.endpoint, body, signal ? { signal } : undefined);
+if (outcome.kind === "ok") return successResult(definition.tool, outcome.payload, outcome.service);
+if (outcome.service.status === "circuit_open") setMarker(runtime.runId, toolCallId, "circuit_open");
+return failureResult(definition.tool, params.path, outcome.service, outcome.message);
+```
+
+```ts
+const marker = consumeMarker(config.runId, info.toolCallId);
+const classification = classifyCall(marker, info.toolName, info.result, info.isError);
+const durationMs =
+  typeof info.durationMs === "number" && Number.isFinite(info.durationMs) && info.durationMs >= 0
+    ? info.durationMs
+    : null;
+const record: TerminalEventRecord = {
+  seq: nextSeq, runId: config.runId, caseId: config.caseId, sessionId: context.sessionId,
+  toolCallId: info.toolCallId, toolName: info.toolName,
+  argsHash: sha256Hex(canonicalJson(args)), argsSummary: buildArgsSummary(info.toolName, args),
+  startTs, durationMs, status: classification.status, errorKind: classification.errorKind,
+  circuitState: classification.circuitState, evidenceRefs: classification.evidenceRefs,
+  timeoutAttempts: classification.timeoutAttempts,
+};
+```
+
+### 2. 为什么
+
+原问题：模型只能看到并填写 `{ path }`，`caseToken`/`runId`/`idempotencyKey` 必须由封装层注入，否则 token 会进入 prompt、schema 或 trace；P3a 的 `/parse` 有副作用且存在超时/5xx/拒连/鉴权/幂等冲突等不同终态，需要按契约区分可重试与不可重试，并在连续故障时用本地熔断止损；同时 T2 需要每次工具调用恰好一条、`seq` 单调、字段完整的终态 JSONL，且 P1 拦截（不触发 `tool_result`、`execute` 不运行）或本地熔断拒绝时也不能漏记。
+
+方案：
+- 工具层与 HTTP 客户端分离：工具只构造显式四字段 body 并解析 `details`；客户端集中处理重试矩阵、每次尝试新 timeout 信号与外部 abort 合并、响应结构校验、熔断状态机，两工具共享同一客户端实例（同一 `baseUrl` 共享熔断）。
+- 熔断按“调用终态”计数：单次调用最多 2 次尝试，因此阈值 3 必须跨调用累计；半开只放行一个探针，探针成功关闭、失败重新打开；鉴权/参数/契约错误视为服务可达，不计失败并重置连续失败序列。
+- 终态导出挂在 `tool_execution_end` 单一出口；P1/熔断拦截只在内存 marker 记录，由 `consumeMarker` 在 end 时消费并分类，保证一次调用一条记录且 `blocked`/`circuit_open` 的 `durationMs` 为 `null`。
+
+替代方案与代价：
+- 在每个工具内各自实现重试与熔断：代码重复且 `log_parse`/`log_anomaly` 会各自维护熔断状态，违背“每服务实例一个熔断器”；集中到客户端后需额外 `client.send` 抽象。
+- 用 `AbortSignal.timeout` 直接合并外部信号：无法区分“超时”与“外部取消”以套用不同不重试/终态规则；改为每次尝试独立 `AbortController` + 计时器并清理监听，代码略多但分类确定。
+- 在 `tool_call` 阶段直接写 trace 或拦截时写 trace：P1 block 时 `tool_result` 不触发、事件出口不唯一，会重复或漏记；保持 interceptors 只写 marker，单出口写文件，代价是 marker 必须在内存存活到 end。
+- 无键请求不重放：契约矩阵要求无幂等键的 timeout/5xx 只发一次并提示 uncertain；客户端保留可选 `idempotencyKey` 以表达该分支，生产工具始终注入幂等键。牺牲：无键路径属于内部/单测路径，服务端会因缺字段拒绝它（不用于生产工具）。
+
+牺牲：
+- 熔断状态为进程内、按客户端实例维护；跨进程/多客户端不共享（当前每 run 一个服务实例与一个客户端）。
+- 诊断工具 `content` 暂不做 P7 截断，`/parse` 的 55 条 `evidenceRefs` 与异常 JSON 会完整进入上下文，体积控制留待 P7。
+- 终态写入使用同步 `appendFileSync` 单写入者；磁盘写入失败时仅记录 stderr，不阻断工具执行（marker 已被消费）。
+
+### 3. 过程中遇到的问题
+
+1. **TDD 首次运行失败（预期）**：实现前运行 `service-client.test.ts`、`diagnostic-tools.test.ts`、`trace-terminal.test.ts`，3 个 suite 均因 `Cannot find module '../src/service/client.ts' / '../src/tools/diagnostic.ts' / '../src/trace/terminal.ts'` 失败（`Tests no tests`），确认测试先于实现。实现后首轮 41/44 通过，3 个失败均为测试期望问题而非实现缺陷：
+   - schema 测试对整段 JSON 字符串断言不含 `"root"`，但描述文本合法包含 "read root"；改为断言 `properties` 仅含 `path`、`additionalProperties=false`，并只对键名断言不含 `"caseToken"`/`"runId"`/`"idempotencyKey"`/`"root"`。
+   - 终态映射表驱动的 `contract` 样例只写了 `{status:"error",errorKind:"contract",uncertain:true}`，漏了 `circuitState:"open"`，导致期望与默认 `closed` 不一致；补上样例字段。
+   - 扩展接线测试期望 HTTP 请求数为 2，实际为 3（首个成功 `log_parse` 1 次 + 失败调用 2 次尝试）；修正期望为 3，后续本地熔断拒绝不再发请求。
+2. **停服后连接错误实测为 ECONNRESET 而非 ECONNREFUSED**：真实服务集成测试中，停止 uvicorn 后用同一 Node 进程发请求，客户端收到 `TypeError: fetch failed`，cause 为 `Error: write ECONNRESET`（undici 复用 Windows 上的 keep-alive 连接写到已退出进程），按原分类落到 `error/contract` 且不重试，与“服务下线返回 conn_refused 结构化结果”不符。用临时诊断脚本打印错误链定位后，将 `ECONNRESET`/`EPIPE` 并入连接失败码集合，触发至多 1 次重试（第二次建立新连接得到 `ECONNREFUSED`，预算耗尽后终态 `error/conn_refused`、`uncertain=true`）。说明：严格说 reset 不等于“确定未到达”，但对带幂等键的 `/parse` 重放安全，此处按连接级失败归类并记录该取舍。
+3. **测试清理等待 5 秒**：集成测试停服后断言 `child.exitCode !== null` 失败，因为 `SIGTERM` 终止时 `exitCode` 为 `null` 而 `signalCode` 为 `SIGTERM`；且 `stopChild` 仅看 `exitCode` 导致 afterEach 重复等待 5 秒超时。修正为同时检查 `exitCode` 与 `signalCode` 后测试耗时从约 5.8s 降到约 0.8s。
+4. **扩展 tsc 报错**：`trace-terminal.test.ts` 直接把 `ExtensionContext` 传给工具 `execute` 的 `ExtensionToolContext` 参数，缺 `tools`/`executeTool`；测试内显式类型断言修正，扩展 `tsc --noEmit` 通过。
+5. **P1 测试假 pi 缺 `registerTool`**：扩展工厂现在会注册两个诊断工具，P1 的 `e2e-p1.test.ts` 假 `pi` 对象只有 `registerFlag/getFlag/on`，调用会抛 `pi.registerTool is not a function`。仅在 P1 测试假 pi 中增加 `registerTool() {}` 空实现，不改 P1 断言；P1 46 个测试继续通过。
+6. 除上述问题外，其余契约行为一次通过；无编造问题。
+
+### 4. 验证结果
+
+- **TDD 先失败**：实现前运行新测试 3 个 suite 均失败（`Cannot find module`），输出见会话记录；实现后全部通过。
+- **扩展 vitest 全量（含 P1 回归 46 个）**：`node node_modules/vitest/dist/cli.js --run --config tools/incident-agent/vitest.config.ts` 退出码 `0`，`Test Files 11 passed (11)`，`Tests 91 passed (91)`（P1 46 + P3b 新 44 + 真实服务集成 1）；完整输出 `artifacts/raw/p3b/vitest-p3b.log`。
+- **扩展类型检查**：`node node_modules/typescript/bin/tsc --noEmit -p tools/incident-agent/tsconfig.json` 退出码 `0`（无输出），日志 `artifacts/raw/p3b/tsc-p3b.log`。
+- **根仓库检查**：`npm run check` 退出码 `0`（coding-agent install lock / entry graphs / pinned deps / p4 biome / biome 0 files / tsc / p4 tsc 等全部通过），完整输出 `artifacts/raw/p3b/npm-check.log`。
+- **真实服务集成测试**（`integration-service.test.ts`）：临时配置启动 `.venv/Scripts/python.exe -m app.main --config <tmp> --port <free>`，轮询 `/health` 通过；`log_parse app.log` 成功（`evidenceRefs` 55 条级联校验、`snippetHash` 64 位十六进制），`log_anomaly changes.jsonl` 成功（`kind=change`）；trace 文件恰好 2 行、`seq=1,2`、状态 `ok/none`、无 `caseToken`；停止服务后再次 `send("/parse")` 在 <3s 内返回结构化 `error/conn_refused`、`uncertain=true`（无挂起）；服务日志记录 PID/端口且不含 token；测试结束无遗留 uvicorn 进程。
+- **真实全局 pi 非交互 smoke**（`node tools/incident-agent/scripts/run-p3b-smoke.mjs`，`C:/Users/15798/.workbuddy/binaries/node/versions/22.23.4-6/pi 1.11.0`，DeepSeek Key 由 Python winreg 从 HKCU\\Environment 注入且不打印）：
+  - 后台 P3a 服务 `pid=165988 port=63707`，`/health` 就绪；结束后 `serviceStopped=true`，无残留进程。
+  - pi exit `0`、耗时 `6563ms`，模型依次调用：`log_parse(app.log)` ok、`log_anomaly(changes.jsonl)` ok、`log_parse(metrics.jsonl)` ok、`read(app.log)` ok、`bash(env)` 被 P1 拦截（isError=true）。
+  - run trace 5 行合法 JSON，字段集与契约 §5.2 完全一致、`seq=1..5`、`toolCallIdsMatch=true`；记录摘要：`log_parse ok/evidenceRefs=55/durationMs=30`、`log_anomaly ok/evidenceRefs=1/6ms`、`log_parse ok/evidenceRefs=6/24ms`、`read ok/0/6ms`、`bash blocked/none/durationMs=null`；`timeoutAttempts=0`、`circuitState=closed`。
+  - 所有检查（`exitStatusZero/stdoutJsonlValid/traceFieldsValid/traceSeqOk/toolCallIdsMatch/diagnosticToolSucceeded/diagnosticTraceOk/blockedTraceRecorded/serviceStopped/secretsAbsent/finalConclusion`）全部 `true`，`failures=[]`；模型最终结论指向 `a1b2c3d` 将 Hikari `maxPoolSize` 由 50 降至 5 导致 `payment-svc` 连接池耗尽。
+  - 原始产物：`artifacts/raw/p3b/smoke-p3b.jsonl`、`smoke-p3b.stderr.log`、`smoke-p3b.raw-trace.jsonl`、`smoke-p3b.policy-audit.jsonl`、`smoke-p3b.service.log`、`smoke-p3b.summary.json`、`smoke-console.log`。
+- **未做对比**：本轮未做模型级 A/B 或性能对比；重试/熔断仅通过故障注入单测与真实服务集成验证，未跑 P4 批量实验。
+
+### 5. 遗留与下一步
+
+- **P7/P2/P8 未实现**：诊断工具 `content` 尚未按 60 行/8192 字节截断（P7），最终报告 JSON 捕获与 `/report/verify`（P2）、任务状态/完成门禁（P8）留待后续任务。
+- **无键路径仅客户端能力**：`log_parse`/`log_anomaly` 始终注入 `runId:toolCallId` 幂等键；无键不重放逻辑通过客户端单测覆盖，不进入生产工具参数。
+- **连接错误归类取舍**：`ECONNRESET`/`EPIPE` 归入 `conn_refused` 并允许 1 次重试（为处理 Windows/undici keep-alive 写已退出服务的情况）；若后续需要严格区分“确定未到达”与“连接已建立后重置”，需扩展 `errorKind` 枚举并同步更新 `contracts.md`（当前 schemaVersion 1 不增字段）。
+- **熔断作用域**：熔断器按客户端实例维护；当前每次 run 一个诊断服务实例（一个 `baseUrl`），两工具共享同一客户端，满足按服务实例共享；跨进程或多个独立客户端不共享状态。
+- **Trace 写入失败策略**：`tool_execution_end` 中同步追加失败只写 stderr（`trace_write_failed`），不阻断工具结果；marker 在写文件前消费，极端磁盘故障下该条终态记录会缺失，未做重试/落盘缓冲。
+- **测试运行依赖**：`integration-service.test.ts` 需要仓库根 `.venv/Scripts/python.exe`（Windows）；真实 pi smoke 需要全局 pi 1.11.0 与 Windows User 环境中的 `DEEPSEEK_API_KEY`（不打印 Key），非 `npm run check` 组成部分。
+
+### 6. 后续修正
+
+（暂无）
