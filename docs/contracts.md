@@ -380,7 +380,7 @@ Allowed `status` / `errorKind` combinations:
 |---|---|---|
 | L1 | `read`, `grep`, `find`, `ls`, `log_search` | Allow after every path operand resolves inside `allowedReadRoot` and passes the sensitive-file blacklist. |
 | L2 | Whitelisted diagnostic bash commands, plus `log_parse` / `log_anomaly` | Allow after operand checks and audit. Diagnostic tools declare no host-side effect; service enforces `allowedReadRoot`. |
-| L3 | Built-in `write` / `edit` | Allow only ordinary file targets inside `allowedWriteScratchRoot`; require per-call confirmation in `ctx.mode === "interactive"`; non-interactive modes block immediately. |
+| L3 | Built-in `write` / `edit` | Allow only ordinary file targets inside `allowedWriteScratchRoot`; require per-call confirmation when interactive (`ctx.mode === "tui"`, compat accepting `"interactive"`); non-interactive modes block immediately. |
 | L4 | Everything else | Fail-closed: return `{ block: true, reason }`; no confirmation opportunity. |
 
 Built-in path operands:
@@ -406,7 +406,7 @@ L4 always includes: `powershell`; `env` / `printenv` / `set`; reading `/proc/*/e
 
 ### 6.3 Approval and mode
 
-- Only `ctx.mode === "interactive"` may call `ctx.ui.confirm` for L3. `print`, `json`, and `rpc` are non-interactive: L3 returns `{ block: true, reason }` without waiting. Do not rely on `ctx.hasUI` alone (RPC has UI true).
+- Only interactive mode (`ctx.mode === "tui"`, compat accepting `"interactive"`) may call `ctx.ui.confirm` for L3 (P1 verified against pi 1.11.0: interactive literal is `"tui"`). `print`, `json`, and `rpc` are non-interactive: L3 returns `{ block: true, reason }` without waiting. Do not rely on `ctx.hasUI` alone (RPC has UI true).
 - Each L3 call asks separately; no credential cache, no cross-call approval, no argument-fingerprint reuse. Same arguments on a second call require a second confirmation.
 - An L3 confirmation binds the exact `toolCallId` and exact validated arguments shown to the user.
 - P1 block reasons are JSON-serializable strings such as `L4: high-risk or unclassified`, `L4: powershell disabled`, `L3: confirmation required`. Never throw a bare exception for a policy decision.
