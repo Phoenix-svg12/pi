@@ -104,3 +104,116 @@ return { block: true, reason: approval.reason };
 ### 6. 后续修正
 
 （暂无）
+
+## P3a — Python 诊断服务（FastAPI + SQLite）
+
+日期：2026-12-24
+分支：`feat/incident-triage`
+范围：`tools/diag_service/`（P3a-1、P3a-2、P3a-3）
+未包含：P3b 扩展端工具接入、HTTP 重试/超时/熔断与 trace 导出；P2 `/report/verify`；P8 任务存储与 HTTP 适配器。
+
+### 1. 改了什么
+
+新增 `tools/diag_service/` 下的 FastAPI + SQLite 诊断服务、固定依赖与 pytest 测试：
+
+- 配置与请求模型：`app/config.py`、`app/models.py`
+  - 从运行期 runtime-config JSON 读取静态 `allowedReadRoot`（兼容 `allowedRoot`）、`diagnostic.caseToken`、`diagnostic.parseDbPath`、`tasks.dbPath`、feature flags、超时/重试/熔断配置；拒绝相对根目录、非目录根目录、缺失 token/DB 路径；错误信息不回显 token。
+  - `DiagnosticRequest` 声明 `caseToken/path/runId/idempotencyKey` 四个必填字符串，`extra="forbid"`，空字符串和错误类型均触发校验失败。
+- 鉴权、错误映射与入口：`app/auth.py`、`app/errors.py`、`app/main.py`、`app/__init__.py`
+  - `AuthFirstRoute` 在 FastAPI 解析/校验 body 前读取原始 JSON 的 `caseToken`，缺失/错误/非字符串/畸形 JSON 一律 `401 + 4003`，且顺序先于其他字段错误；`hmac.compare_digest` 常量时间比较。
+  - 注册 `RequestValidationError` 处理器，将 FastAPI 默认 422 转为 `400 + 4001`；`ApiError` 映射契约错误码；未预期异常返回 `500 + 5000` 安全消息。
+  - `GET /health` 固定 `200 {"status":"ok","schemaVersion":1}`；uvicorn 入口强制绑定 `127.0.0.1`，支持 `--config` 与可选 `--port`；`create_app` 接受 config 对象或路径。
+  - 请求日志只记 `request_id`、方法、URL 路径、HTTP 状态、业务码、耗时；关闭 uvicorn access log，不记请求体、用户 `path` 输入或 `caseToken`。
+- 路径与流式读取：`app/source.py`
+  - 只接受相对逻辑路径；拒绝空路径、NUL、POSIX/Windows 绝对路径、盘符、`..` 与空段；`resolve(strict=True)` 后按 normcase 公共前缀校验在 `allowedRoot` 内，拒绝符号链接逃逸、目录、缺失文件与敏感文件名（`.env*`、`id_rsa*`、`*.pem/*.key`、凭证文件）。
+  - `iter_normalized_lines` 使用文本流逐行读取，`newline=None` 统一 CRLF/CR 为 LF；`snippetHash` 对去除终止换行后的规范化行文本做 UTF-8 SHA-256；`excerpt` 截断至 240 Unicode 码点。
+- 解析、异常检测与端点：`app/diag.py`、`app/db.py`
+  - 识别 `app.log`/`*.log`、`metrics.jsonl`、`changes.jsonl`（未知扩展名嗅探首条 JSON 键）；流式单遍解析并构造 `log`/`metric`/`change` 三类 `EvidenceRef`（locator 严格按契约：`log {line}`、`metric {line,metric,labels,ts}`、`change {line,commit}`）。
+  - 确定性启发式异常检测（无硬编码答案）：日志按级别与 120 秒间隔聚簇为 `log_error_cluster`/`log_warn_cluster`；指标按同 series 相邻样本相对变化 ≥ max(0.1, 50%) 标记 `metric_shift`；变更记录按通用运维风险关键词标记 `change_risk`；每异常 EvidenceRef 上限 50，顶层 `evidenceRefs` 去重汇总。无异常返回 `200 found=false anomalies=[] evidenceRefs=[]`。
+  - `/parse` 在 `BEGIN IMMEDIATE` 事务内按 `(caseToken, idempotencyKey)` 校验请求哈希：同键同体返回首次响应（不重复写），同键异体 `409 + 4009`；按 `(runId, caseToken, canonicalPath, optionsHash)` 做业务去重，`optionsHash=SHA-256("{}")`；解析记录逐行写入 `parsed_records`，批次与幂等响应写入 `parse_batches`/`parse_idempotency`。
+  - `/anomaly` 复用相同鉴权/校验/路径解析与流式扫描，不访问 SQLite、不写幂等状态、不对幂等键复用报冲突。
+- 测试与依赖：`tests/conftest.py`、`tests/test_auth_errors.py`、`tests/test_parse.py`、`tests/test_anomaly.py`、`tests/test_contract.py`、`requirements.txt`
+  - 测试启动真实 uvicorn 子进程（临时 loopback 随机端口、临时配置/DB/日志，stdlib `urllib`，fixture 结束按 PID terminate/kill 并清理临时目录）。
+  - 覆盖健康检查、401+4003 鉴权优先、400+4001 的 extra/类型/缺字段/空串、畸形 JSON、日志脱敏、三种格式 EvidenceRef 行/哈希/locator、CRLF/CR 归一化、无异常 200、幂等重放/业务去重/同键异体 409+4009、双案例同库 token 隔离、双根目录配置隔离、路径穿越/绝对路径/符号链接/敏感文件拒绝、12 万行大文件流式内存上限与 HTTP 中大字流式写入、`/anomaly` 只读与重复键不冲突。
+  - `requirements.txt` 固定为 `.venv` 已装版本：`fastapi==0.168.4`、`uvicorn==0.58.0`、`pydantic==2.14.4`、`pytest==9.2.0`。
+
+关键片段（`app/auth.py` 的鉴权优先路由与 `app/errors.py` 的校验错误映射，节选）：
+
+```python
+class AuthFirstRoute(APIRoute):
+    def get_route_handler(self):
+        original_route_handler = super().get_route_handler()
+
+        async def auth_first_handler(request: Request) -> Response:
+            body = await request.body()
+            config = request.app.state.config
+            if not token_matches(extract_case_token(body), config.case_token):
+                request.state.error_code = 4003
+                return error_response(401, 4003, "invalid caseToken")
+            return await original_route_handler(request)
+
+        return auth_first_handler
+
+
+async def request_validation_handler(request, exc):
+    request.state.error_code = 4001
+    return error_response(400, 4001, "request validation failed")
+```
+
+### 2. 为什么
+
+原问题：P3b 的诊断工具要让模型只传 `{ path }`，由封装层注入 `caseToken/runId/idempotencyKey`。服务必须在自己的边界内完成鉴权、请求体严格校验、`allowedRoot` 路径收口、按行解析与证据定位、幂等/业务去重，否则模型可传任意 root、路径穿越读取宿主文件，或重复调用导致重复解析记录；同时错误码必须严格区分 400/401/409，否则扩展端的重试与失败分类会错判。
+
+方案：
+- 静态单案例配置（每实例一个根目录与一个 `caseToken`），不提供动态管理端点，符合 `contracts.md` §1.2 的部署拓扑；路径经 realpath 后做根目录包含检查。
+- 鉴权在 FastAPI 反序列化前用自定义 `APIRoute` 读取原始 JSON 先判 `caseToken`，保证“错误 token 即使其他字段非法也返回 401+4003”；之后 body 仍交给 Pydantic `extra="forbid"` 校验，校验失败统一由 `RequestValidationError` 处理器转 400+4001。
+- `/parse` 用 SQLite 事务保存解析记录、业务批与幂等首响应；请求哈希用规范化 JSON（排序键、无多余空白），业务去重键包含 `runId/caseToken/canonicalPath/optionsHash`，保证崩溃恢复后新 `toolCallId` 不重复落库且案例隔离。
+- 文件读取逐行流式处理，解析记录在单遍扫描中逐行插入；不把整文件或全部记录载入内存，异常检测只用流式聚合状态与受限证据列表。
+
+替代方案与代价：
+- 直接用 FastAPI 默认 body 校验：Pydantic 校验发生在 handler 之前，错误 token 配非法字段会先得到 4001 而不是契约要求的 401+4003；且默认返回 422，需要自定义处理器与鉴权顺序控制。
+- 用内存 dict 保存幂等/解析记录：实现简单，但服务重启或崩溃恢复后丢失去重状态，违反 `/parse` SQLite 持久化要求。
+- 每次 `/parse` 都重新解析并插入记录，只靠 `idempotencyKey` 去重：新 `toolCallId`（崩溃恢复）会重复写入，缺少业务去重键。
+- 一次 `read_text()` 读取整文件再切行：小样例可行，但大日志会按文件大小占用内存；流式逐行读取把内存限制在单行规模，代价是单行长度仍受行边界约束。
+- 异常检测用规则/统计启发式而非针对 fixtures 写死答案：可泛化到合成新案例，但可能漏报渐变漂移或产生误报（例如指标相对阈值对某些低基数序列较敏感），且不代表语义根因。
+
+牺牲：`allowedRoot` 内敏感文件（`.env`、私钥、凭证文件）在诊断服务侧也一律拒绝；服务单实例只服务一个根与 token（多案例需多实例/多配置，与契约一致）；异常检测仅为确定性辅助信号，不替代模型分析。
+
+### 3. 过程中遇到的问题
+
+1. **鉴权与 FastAPI 校验顺序冲突**：若直接把 body 交给 FastAPI/Pydantic 模型，错误的 `caseToken` 搭配缺失字段或额外 `root` 会先触发 `RequestValidationError`，返回 `400+4001`，与契约“Auth is checked before body semantics: wrong/missing caseToken returns 401+4003 even if other fields are invalid”冲突。处理：在 `AuthFirstRoute` 中先读取原始 body 解析 `caseToken` 并做常量时间比较，失败直接返回 `401+4003`；通过后再执行原 FastAPI handler，使正确 token 下的非法字段仍走 Pydantic 并由 `RequestValidationError` 处理器转为 `400+4001`。畸形 JSON/非对象 body 无法提取 token，按 auth-first 返回 `401+4003`。
+2. **TDD 首次运行失败原因**：实现前运行 pytest 全部因 `No module named app.main` 失败（2 failed, 23 errors），确认测试先于实现。首次实现后仅 1 个测试失败：大文件测试断言 `parsed_records == 146 + 5000`，但每个测试使用独立临时 DB，实际应为 `5000`；修正测试期望后通过，实现代码无需变更。
+3. **CRLF/CR 归一化与流式读取**：契约要求 UTF-8、CRLF/CR 归一化为 LF、按 LF 切行并排除终止换行做哈希。采用 `TextIOWrapper(newline=None)` 逐行流式迭代，一次处理 `\r\n`、单独 `\r` 和文件末尾无换行三种情况；测试用 CRLF + CR 混合文件逐行核对 `snippetHash` 与无 `\r` 的 `excerpt`。大文件测试同时 monkeypatch `Path.read_text/read_bytes` 禁止整读并用 `tracemalloc` 验证峰值显著低于文件大小。
+4. **Windows 符号链接逃逸测试**：先在当前环境确认 `os.symlink` 可用，测试在根内创建指向根外文件的符号链接，服务按 realpath 解析后判定越界返回 `400+4001`；测试对无符号链接权限环境做了跳过该子用例的兼容分支。
+5. 除上述顺序设计与测试期望问题外，其余契约行为一次通过；无编造问题。
+
+### 4. 验证结果
+
+- **TDD 先失败**：实现前运行 `.venv/Scripts/python.exe -m pytest tools/diag_service/tests -q`，服务启动失败 `No module named app.main`，`2 failed, 23 errors`，退出码非 0；日志 `artifacts/raw/p3a/pytest-initial.log`。
+- **pytest 全量**：`.venv/Scripts/python.exe -m pytest tools/diag_service/tests -q` 退出码 `0`，`26 passed in 32.87s`；完整输出 `artifacts/raw/p3a/pytest.log`。覆盖上述鉴权/校验/错误码/三种格式解析/幂等与业务去重/案例隔离/多根隔离/路径越界/大文件流式/anomaly 只读与契约形状。
+- **真实 fixtures 端到端验证**（临时配置映射测试 `caseToken` 指向 `fixtures/incidents/case-01/`，后台启动 uvicorn 记 PID 与健康检查轮询，结束时 terminate 并确认端口关闭）：
+  - `GET /health` → `200 {"status":"ok","schemaVersion":1}`。
+  - `POST /parse {"path":"app.log",...}` → `200`，`format="log"`，`totalLines=146`，`recordCount=146`，`anomalies=2`，`evidenceRefs=55`，首条异常摘要 `ERROR log cluster: 25 lines; sample: [payment-svc] HikariPool-1 Connection is not available, request timed out after 30012ms (POOL_EXHAUSTED)`，首条 ref 行号 `line=92` 且哈希为源行 SHA-256。
+  - `POST /parse {"path":"metrics.jsonl",...}` → `200`，`format="metric"`，`totalLines=45`，`recordCount=45`，`anomalies=3`，`evidenceRefs=6`。
+  - `POST /parse {"path":"changes.jsonl",...}` → `200`，`format="change"`，`totalLines=2`，`recordCount=2`，`anomalies=1`，`evidenceRefs=1`，异常摘要指向 `config: lower Hikari maxPoolSize from 50 to 5...`。
+  - `POST /anomaly {"path":"app.log",...}` → `200`，`found=true`，`anomalies=2`，`evidenceRefs=55`。
+  - 错误 token → `401 {"error":{"code":4003,...}}`；额外 `root` 字段 → `400 {"error":{"code":4001,...}}`。
+  - 服务日志 7 行仅含 `request_id/method/path/status/code/duration_ms`，不含测试 `caseToken` 与用户输入 `app.log`；临时 DB/日志位于忽略目录 `artifacts/tmp/p3a`。
+  - 原始输出：`artifacts/raw/p3a/e2e-summary.json`、`e2e-parse-app.log.json`、`e2e-parse-metrics.jsonl.json`、`e2e-parse-changes.jsonl.json`、`e2e-anomaly-app.log.json`、`e2e-service.log`、`e2e-console.log`。
+- **仓库检查**：`npm run check` 退出码 `0`（biome、tsc、p4、install lock、pinned deps 等全部通过）；完整输出 `artifacts/raw/p3a/npm-check.log`。
+- **未做对比**：本轮不做性能/吞吐对比、不对比不同异常检测算法；P3b 的跨语言重试/超时/熔断、P2 证据校验与 P8 任务门禁尚未实现，未做相关端到端验证。
+
+### 5. 遗留与下一步
+
+- **P3b 待接入**：扩展端 `log_parse`/`log_anomaly` 工具、HTTP 客户端重试矩阵、每次尝试新建 timeout signal、熔断与终端 trace 导出留给 P3b；本服务端点与错误码已按契约供其调用。
+- **P2/P8 占位**：`app/config.py` 已解析 feature flags 与 `tasks.dbPath`，但 `app/evidence.py`、`app/api_report.py`、`app/tasks.py`、`app/api_tasks.py` 尚未实现；`tasks.dbPath` 当前只保存于配置，不创建任务表。
+- **异常检测是启发式**：日志按级别/时间间隔聚簇、指标按相邻样本相对阈值、变更按通用关键词，均为确定性辅助信号；例如 `case-big` 的堆使用量缓慢上升未超过单步相对阈值，但 OOM 日志聚簇仍可被检出。未做误报率/漏报率评测。
+- **流式内存边界**：内存上限受单行长度约束；如果输入包含超长单行（例如无换行的巨型 JSON），仍需整行载入后处理，这是按行解析契约的内在限制。
+- **多根目录与 token**：按 `contracts.md` §1.2 每个服务实例静态绑定一个 `allowedReadRoot` 与唯一 `caseToken`；测试用两个实例（含共享 DB 场景）验证不同根/不同 token 的隔离与拒绝其他根路径，不提供运行期动态切换。
+- **错误边界测试**：`500+5000` 安全错误处理器与请求日志异常分支已实现，但未注入故障做专门测试；404/其他 HTTP 错误未改写为业务码（契约未定义）。
+- **配置兼容**：服务以契约 runtime-config 字段（`allowedReadRoot`、`diagnostic.*`、`tasks.dbPath`、`features.*`）为主，同时兼容顶层简写 `allowedRoot/caseToken/parseDbPath/taskDbPath` 以便测试与未来 wrapper 复用；`diagnostic.baseUrl` 若存在必须为 `http://127.0.0.1:<port>`。
+- **静态检查覆盖**：根 `npm run check` 通过，但根 `biome.json` 不覆盖 `tools/` 下 Python 文件；Python 侧通过 pytest 与本服务目录自检。
+
+### 6. 后续修正
+
+（暂无）
