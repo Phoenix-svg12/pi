@@ -17,7 +17,7 @@ type Handler = (event: unknown, ctx: unknown) => unknown;
 
 interface ExtensionHarness {
 	flags: Map<string, string | boolean>;
-	handlers: Map<string, Handler>;
+	handlers: Map<string, Handler[]>;
 	pi: ExtensionAPI;
 }
 
@@ -26,7 +26,7 @@ const tempDirs: string[] = [];
 
 function setupHarness(): ExtensionHarness {
 	const flags = new Map<string, string | boolean>();
-	const handlers = new Map<string, Handler>();
+	const handlers = new Map<string, Handler[]>();
 	const pi = {
 		registerFlag(name: string, options: { default?: boolean | string }) {
 			if (options.default !== undefined) flags.set(name, options.default);
@@ -35,13 +35,26 @@ function setupHarness(): ExtensionHarness {
 			return flags.get(name);
 		},
 		on(event: string, handler: Handler) {
-			handlers.set(event, handler);
+			const list = handlers.get(event) ?? [];
+			list.push(handler);
+			handlers.set(event, list);
 			return () => {};
 		},
 		registerTool() {},
 	} as unknown as ExtensionAPI;
 	incidentExtension(pi);
 	return { flags, handlers, pi };
+}
+
+// Mirrors pi: handlers run in registration order and the first { block: true } result stops the event.
+async function dispatch(harness: ExtensionHarness, eventName: string, event: unknown, ctx: unknown): Promise<unknown> {
+	let result: unknown;
+	for (const handler of harness.handlers.get(eventName) ?? []) {
+		const current = await handler(event, ctx);
+		if (current && typeof current === "object" && "block" in current && current.block === true) return current;
+		if (current !== undefined) result = current;
+	}
+	return result;
 }
 
 async function startExtension(
@@ -65,7 +78,7 @@ async function startExtension(
 	const harness = setupHarness();
 	if (!options.missingFlag) harness.flags.set("incident-config", configPath);
 	const sessionCtx = makeConfirmContext("json");
-	await harness.handlers.get("session_start")?.({ type: "session_start", reason: "startup" }, sessionCtx);
+	await dispatch(harness, "session_start", { type: "session_start", reason: "startup" }, sessionCtx);
 	let callCount = 0;
 	return {
 		ws,
@@ -74,7 +87,7 @@ async function startExtension(
 		async call(toolName, input, ctx, toolCallId = `call-${++callCount}`) {
 			const event = { type: "tool_call", toolCallId, toolName, input } as unknown as ToolCallEvent;
 			const scopedCtx = { ...ctx, cwd: ws.readRoot } as unknown as ExtensionContext;
-			const result = await harness.handlers.get("tool_call")?.(event, scopedCtx);
+			const result = await dispatch(harness, "tool_call", event, scopedCtx);
 			return result;
 		},
 	};

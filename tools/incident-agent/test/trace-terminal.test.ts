@@ -420,15 +420,33 @@ describe("terminal event exporter", () => {
 });
 
 interface ExtensionHarness {
-	handlers: Map<string, (event: unknown, ctx: unknown) => unknown>;
+	handlers: Map<string, Array<(event: unknown, ctx: unknown) => unknown>>;
 	tools: Map<string, ToolDefinition>;
 	flags: Map<string, string | boolean>;
 	pi: ExtensionAPI;
 }
 
+type TestHandler = (event: unknown, ctx: unknown) => unknown;
+
+// Mirrors pi: handlers run in registration order and the first { block: true } result stops the event.
+async function dispatch(
+	harness: ExtensionHarness,
+	eventName: string,
+	event: unknown,
+	ctx: unknown,
+): Promise<unknown> {
+	let result: unknown;
+	for (const handler of harness.handlers.get(eventName) ?? []) {
+		const current = await handler(event, ctx);
+		if (current && typeof current === "object" && "block" in current && current.block === true) return current;
+		if (current !== undefined) result = current;
+	}
+	return result;
+}
+
 function setupExtensionHarness(): ExtensionHarness {
 	const flags = new Map<string, string | boolean>();
-	const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
+	const handlers = new Map<string, TestHandler[]>();
 	const tools = new Map<string, ToolDefinition>();
 	const pi = {
 		registerFlag(name: string, options: { default?: boolean | string }) {
@@ -437,8 +455,10 @@ function setupExtensionHarness(): ExtensionHarness {
 		getFlag(name: string) {
 			return flags.get(name);
 		},
-		on(event: string, handler: (event: unknown, ctx: unknown) => unknown) {
-			handlers.set(event, handler);
+		on(event: string, handler: TestHandler) {
+			const list = handlers.get(event) ?? [];
+			list.push(handler);
+			handlers.set(event, list);
 			return () => {};
 		},
 		registerTool(tool: ToolDefinition) {
@@ -482,7 +502,7 @@ async function startExtension(
 	const harness = setupExtensionHarness();
 	harness.flags.set("incident-config", configPath);
 	const ctx = makeSessionContext(ws, sessionId);
-	await harness.handlers.get("session_start")?.({ type: "session_start", reason: "startup" }, ctx);
+	await dispatch(harness, "session_start", { type: "session_start", reason: "startup" }, ctx);
 
 	return {
 		ws,
@@ -490,16 +510,22 @@ async function startExtension(
 		ctx,
 		raw,
 		async callTool(toolCallId, toolName, args) {
-			await harness.handlers.get("tool_execution_start")?.(
+			await dispatch(
+				harness,
+				"tool_execution_start",
 				{ type: "tool_execution_start", toolCallId, toolName, args },
 				ctx,
 			);
-			const callResult = (await harness.handlers.get("tool_call")?.(
+			const callResult = (await dispatch(
+				harness,
+				"tool_call",
 				{ type: "tool_call", toolCallId, toolName, input: args },
 				ctx,
 			)) as { block?: boolean; reason?: string } | undefined;
 			if (callResult?.block === true) {
-				await harness.handlers.get("tool_execution_end")?.(
+				await dispatch(
+					harness,
+					"tool_execution_end",
 					{
 						type: "tool_execution_end",
 						toolCallId,
@@ -525,7 +551,9 @@ async function startExtension(
 				ctx as unknown as ExtensionToolContext,
 			)) as AgentToolResult<unknown>;
 			const durationMs = Date.now() - started;
-			await harness.handlers.get("tool_execution_end")?.(
+			await dispatch(
+				harness,
+				"tool_execution_end",
 				{
 					type: "tool_execution_end",
 					toolCallId,

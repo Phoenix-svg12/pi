@@ -1,4 +1,4 @@
-/** Pi extension entry point for P1 policy, P3b diagnostic tools, and terminal trace export. */
+/** Pi extension entry point for P1 policy, P3b diagnostic tools, P7 context engineering, and terminal trace export. */
 
 import type {
 	ExtensionAPI,
@@ -7,6 +7,16 @@ import type {
 	ToolCallEventResult,
 } from "@earendil-works/pi-coding-agent";
 import { CONFIG_FLAG, loadIncidentConfigFromFile } from "./config.ts";
+import {
+	buildContextWithEvidenceIndex,
+	buildTaskSection,
+	createEvidenceRegistry,
+	extractEvidenceRefsFromDetails,
+	TASK_SECTION_HEADING,
+	type EvidenceRegistry,
+} from "./context/evidence-registry.ts";
+import { clampGrepLimit, registerLogSearchTool } from "./context/log-search.ts";
+import { truncateToolResult } from "./context/truncate.ts";
 import { buildArgsSummary, createAuditWriter, type AuditWriter } from "./policy/audit.ts";
 import { requestL3Approval } from "./policy/approval.ts";
 import { classifyToolCall, createToolClassificationContext, type ToolClassificationContext } from "./policy/builtin.ts";
@@ -22,6 +32,7 @@ interface PolicyRuntime {
 	audit: AuditWriter;
 	client: DiagnosticClient;
 	trace: TerminalExporter;
+	registry: EvidenceRegistry;
 	sessionId: string;
 }
 
@@ -31,6 +42,7 @@ type ExtensionState =
 	| { kind: "ready"; runtime: PolicyRuntime };
 
 const POLICY_LOG_SOURCE = "incident-p1";
+const P7_LOG_SOURCE = "incident-p7";
 
 function sessionIdOf(ctx: ExtensionContext): string | undefined {
 	const manager = ctx.sessionManager as { getSessionId?: () => string } | undefined;
@@ -44,6 +56,14 @@ function logPolicy(record: Record<string, unknown>): void {
 		process.stderr.write(`${JSON.stringify({ source: POLICY_LOG_SOURCE, ...record })}\n`);
 	} catch {
 		// stderr may be closed during shutdown; policy decisions do not depend on logging.
+	}
+}
+
+function logP7(record: Record<string, unknown>): void {
+	try {
+		process.stderr.write(`${JSON.stringify({ source: P7_LOG_SOURCE, ...record })}\n`);
+	} catch {
+		// stderr may be closed during shutdown; context decisions do not depend on logging.
 	}
 }
 
@@ -97,6 +117,60 @@ export default function incidentAgentExtension(pi: ExtensionAPI): void {
 		},
 	});
 
+	registerLogSearchTool(pi, {
+		getRuntime: () => (state.kind === "ready" ? { config: state.runtime.config } : undefined),
+	});
+
+	// Task layer: fixed investigation instructions and final JSON contract, appended to pi's prompt.
+	pi.on("before_agent_start", (event) => {
+		const caseId = state.kind === "ready" ? state.runtime.config.caseId : "unknown";
+		if (event.systemPrompt.includes(TASK_SECTION_HEADING)) return;
+		return { systemPrompt: `${event.systemPrompt}\n\n${buildTaskSection(caseId)}` };
+	});
+
+	pi.on("context", (event) => {
+		if (state.kind !== "ready") return;
+		const runtime = state.runtime;
+		if (!runtime.config.features.P7_ENABLED) return;
+		const injection = buildContextWithEvidenceIndex(event.messages, runtime.registry);
+		if (injection === undefined) return;
+		return { messages: injection.messages };
+	});
+
+	pi.on("tool_result", (event) => {
+		if (state.kind !== "ready") return;
+		const runtime = state.runtime;
+		if (!runtime.config.features.P7_ENABLED) return;
+		// P1-blocked calls never reach tool_result, so only executed tool evidence enters the registry.
+		const refs = extractEvidenceRefsFromDetails(event.details);
+		if (refs.length > 0) runtime.registry.add(refs);
+		const outcome = truncateToolResult(
+			{
+				content: event.content,
+				...(event.structuredContent !== undefined ? { structuredContent: event.structuredContent } : {}),
+			},
+			{ maxLines: runtime.config.limits.maxToolResultLines, maxBytes: runtime.config.limits.maxToolResultBytes },
+		);
+		if (outcome.kind !== "truncated") return;
+		logP7({
+			event: "truncated",
+			toolName: event.toolName,
+			originalLines: outcome.stats.originalLines,
+			shownLines: outcome.stats.shownLines,
+			originalBytes: outcome.stats.originalBytes,
+			shownBytes: outcome.stats.shownBytes,
+		});
+		// details and isError are omitted so pi keeps them; structuredContent is returned unchanged
+		// because replacing content without it would make pi drop structuredContent.
+		return outcome.result;
+	});
+
+	pi.on("session_before_compact", () => {
+		if (state.kind !== "ready") return;
+		// Never cancel compaction; the registry lives in the extension closure and survives message compaction.
+		logP7({ event: "session_before_compact", registryRefCount: state.runtime.registry.size() });
+	});
+
 	pi.on("session_start", async (_event, ctx) => {
 		const rawFlag = pi.getFlag(CONFIG_FLAG);
 		const configPath = typeof rawFlag === "string" ? rawFlag : undefined;
@@ -124,7 +198,15 @@ export default function incidentAgentExtension(pi: ExtensionAPI): void {
 		});
 		state = {
 			kind: "ready",
-			runtime: { config, context, audit, client, trace, sessionId: sessionIdOf(ctx) ?? "unknown-session" },
+			runtime: {
+				config,
+				context,
+				audit,
+				client,
+				trace,
+				registry: createEvidenceRegistry(),
+				sessionId: sessionIdOf(ctx) ?? "unknown-session",
+			},
 		};
 		logPolicy({
 			event: "policy_ready",
@@ -282,5 +364,25 @@ export default function incidentAgentExtension(pi: ExtensionAPI): void {
 			argsSummary,
 		});
 		return { block: true, reason: approval.reason };
+	});
+
+	// Registered after the P1 tool_call handler: pi runs handlers in registration order and stops on block,
+	// so this only clamps grep's limit for calls that P1 allowed.
+	pi.on("tool_call", (event) => {
+		if (state.kind !== "ready") return;
+		const runtime = state.runtime;
+		if (!runtime.config.features.P7_ENABLED) return;
+		if (event.toolName !== "grep") return;
+		// CustomToolCallEvent.toolName is `string`, so the event union does not narrow on "grep".
+		const clamp = clampGrepLimit(event.input as { limit?: unknown }, runtime.config.limits.grepMaxHits);
+		if (clamp.changed) {
+			logP7({
+				event: "grep_limit_clamped",
+				toolName: "grep",
+				toolCallId: event.toolCallId,
+				outcome: clamp.outcome,
+				effectiveLimit: clamp.limit,
+			});
+		}
 	});
 }

@@ -86,3 +86,35 @@ verifies:
 Raw outputs and the service PID/port are written under `artifacts/raw/p3b/`
 (gitignored), and the Python service plus temporary run directory are removed
 at the end of the run.
+
+## P7 context-engineering smoke (P7 on vs off)
+
+Run from the repository root (uses the global pi 1.11.0 binary and injects the
+Windows User `DEEPSEEK_API_KEY` without printing it):
+
+```bash
+node tools/incident-agent/scripts/run-p7-smoke.mjs
+```
+
+The script copies `fixtures/incidents/case-big` (400-line `app.log`) into two
+independent temporary run directories, starts the P3a diagnostic service per
+run on a loopback port, runs global pi with `-e tools/incident-agent/src/index.ts
+--no-extensions -p --mode json --model deepseek/deepseek-flash --thinking low
+--tools read,bash,log_search,log_parse,log_anomaly`, and compares:
+
+- Run A (`P7_ENABLED=true`): 400-line `bash cat app.log` output is truncated to
+  at most 60 lines / 8192 bytes with a `[truncated: original N lines, shown M
+  lines]` marker; `log_search(OutOfMemory|OOM)` succeeds and appears in the
+  terminal trace; `details.evidenceRefs` remain intact; truncation events are
+  logged to stderr as `{"source":"incident-p7","event":"truncated",...}`.
+- Run B (`P7_ENABLED=false`, identical config otherwise): no truncation events,
+  full tool output reaches the model, `log_search` still works with baseline
+  pagination semantics.
+- Both runs: stdout is valid JSONL, the final assistant reply contains one
+  parseable `json` report block, the 15-field trace has consecutive `seq` from
+  1, no `caseToken` or API key appears in stdout/stderr/trace/audit/service logs,
+  and the diagnostic service process tree is stopped after each run.
+
+Raw outputs and summaries are written under `artifacts/raw/p7/` (gitignored);
+temporary run directories and uvicorn child processes are removed at the end.
+

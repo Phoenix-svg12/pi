@@ -342,3 +342,127 @@ const record: TerminalEventRecord = {
 ### 6. 后续修正
 
 （暂无）
+
+## P7 — 上下文工程（最小实现）
+
+日期：2026-12-24
+分支：`feat/incident-triage`
+范围：`tools/incident-agent/`（P7-1、P7-2、P7-3 合并为一次交付）。未修改 P1 策略规则、P3a Python 服务、P3b 终态 trace 导出器实现；`docs/contracts.md` 未改动（未新增/修改契约字段或 `schemaVersion`）。
+目标：实现三层语义的最小上下文工程——工具输出统一截断（60 行/8192 字节）、`log_search` 分页与 `grep` 命中上限、跨压缩的证据注册表与缺失指针标记、固定任务层系统提示注入；**知识层明确为 N/A（未实现，无 RAG/向量检索/外部检索）**。
+
+### 1. 改了什么
+
+- P7-1 统一工具输出截断：`tools/incident-agent/src/context/truncate.ts`（新增）
+  - `truncateText(text, limits)`：原始行数 > `maxToolResultLines` 或 UTF-8 字节数 > `maxToolResultBytes` 任一超过即截断；行切分按 CRLF/CR/LF 归一化并忽略终止换行的空尾行；保留头部配额、尾部配额与最多 10 条中间异常命中行（`ERROR`/`FATAL`/`Exception`/`OutOfMemory`/`OOM`/`POOL_EXHAUSTED`/`DOWNSTREAM_TIMEOUT`/`PANIC`），最后追加标记行 `[truncated: original N lines, shown M lines]`。**口径固定：`N` 为原始行数，`M` 为截断后模型可见总行数（含头/命中/尾内容行与标记行本身）**；保证返回总行数 ≤ `maxLines`、UTF-8 字节数 ≤ `maxBytes`。
+  - 字节裁剪：先按行预算选行，再对选中行做字节安全裁剪（`truncateUtf8` 按 Unicode code point 迭代，不切断多字节字符/代理对，裁剪时追加省略号）。`fitLinesToBytes` 用二分查找统一上限并按需丢弃尾部行，正常配置下不会超限。
+  - `truncateToolResult(input, limits)` 与 `tool_result` 钩子：只处理 `type === "text"` 内容块；混合 content 时保留非文本块（如图片）原顺序，多个文本块合并为一个文本块放在首个文本块位置（注释说明）。返回 `ToolResultEventResult` 时只带 `content` 与（存在时的）`structuredContent`，**省略 `details` 与 `isError`，由 pi 保留原值**，避免替换 content 时丢失 `details.evidenceRefs` 或 `structuredContent`；低于阈值返回 `{kind:"unchanged"}`（钩子返回 undefined，短输出字节级不变）。
+  - 截断时向 stderr 写单行 JSON `{source:"incident-p7",event:"truncated",toolName,originalLines,shownLines,originalBytes,shownBytes}`，不写 stdout。
+- P7-2 `log_search` 与 grep 上限：`tools/incident-agent/src/context/log-search.ts`（新增）
+  - 注册 `log_search`，TypeBox 严格按 `contracts.md` §4.1：`{ path, pattern, limit?, offset?, ignoreCase?, literal? }`、`additionalProperties:false`；`limit` 只设 `minimum:1`，不设 schema `maximum:100`，在执行内按 `[1,100]` clamp（`limit=101` 按 100 处理，`limit<=0`/非整数 clamp 到 1，`offset<0`/非整数按 0）；`P7_ENABLED=true` 默认 100、最大 100，`nextOffset = offset+limit < totalHits ? offset+limit : null`，`truncated = nextOffset !== null`。
+  - `details` 严格为契约字段 `{ schemaVersion, source, pattern, totalHits, offset, hits:[{line,text}], nextOffset, truncated, evidenceRefs }`；未增 `limit` 字段（避免改契约结构），实际生效 limit 体现在 content 头部 `limit=...` 与 hits 数量/`nextOffset` 中。`hits[].text` 截断到 ≤500 字符、content 每行文本 ≤120 字符；`evidenceRefs` 的 `snippetHash` 始终对**完整规范化源行**做 UTF-8 SHA-256（小写 hex），`excerpt` ≤80 字符，不含 `verifiedExcerpt`。
+  - 路径安全始终开启（与 P7 开关无关）：复用 `createRootPolicy().checkReadPath`，在 `allowedReadRoot` 内做 realpath 防 `..`/绝对越界/符号链接逃逸、敏感文件黑名单检查；拒绝缺失文件/目录并返回 `isError:true` 结构化结果；`source` 用 `relative(allowedReadRoot, realPath)` 归一为正斜杠相对路径。读文件后按 UTF-8 与 CRLF/CR→LF 切行（忽略终止换行），与 `tools/diag_service/app/source.py` 行号/哈希一致。
+  - 匹配：默认正则（非法正则返回 `isError:true` 提示改用 `literal:true`，不抛异常），`literal:true` 为子串；`ignoreCase` 控制大小写；按行扫描顺序稳定输出。
+  - `P7_ENABLED=false` 基线：工具仍注册且根路径检查仍开启；不强制 100 上限/分页元数据要求，`limit` 省略返回全部命中、显式正 `limit` 原样尊重（含 >100），`nextOffset:null`、`truncated:false`。
+  - `clampGrepLimit(input, maxHits)` 纯函数：只改 `input.limit`；未设置→设为 `maxHits`；正整数 ≤ 上限保持不变；> 上限 clamp 为上限；非正整数/非整数/非数字（schema 校验后仍可能出现的异常值）clamp 为上限（防止非法值绕过上限）。`index.ts` 在 P1 `tool_call` 之后注册第二个 `tool_call` 处理器（pi 按注册顺序执行、遇 block 即停），仅当 `state.kind==="ready"` 且 `P7_ENABLED=true` 且 `toolName==="grep"` 时原地改 `event.input.limit`（不返回 block，不改其他参数），并输出 stderr 诊断日志 `grep_limit_clamped`。
+- P7-3 证据注册表、压缩与任务层：`tools/incident-agent/src/context/evidence-registry.ts`（新增）
+  - Run 级 `createEvidenceRegistry()`：`Map<source:line:snippetHash, EvidenceRef>` 按首次出现顺序去重；`extractEvidenceRefsFromDetails(details)` 在运行时边界校验 `details.evidenceRefs` 结构（kind/source/line/hash/excerpt，忽略 `verifiedExcerpt`）。`tool_result` 钩子收集 refs（P1 blocked 不触发 `tool_result`，不会污染）；检索/`log_parse`/`log_anomaly` 的 `evidenceRefs` 均进入注册表。
+  - `context` 钩子注入紧凑索引：先过滤掉旧的 `role==="custom" && customType==="incident-evidence-index"` 消息，再在末尾追加一条新 `CustomMessage`（`display:false`，`details:{compactIndexVersion:1, refCount, shownRefCount, missingPointers}`），其余消息按原引用/顺序保留，不静默删改。文本每行形如 `[kind=source:line hash=<前12位>] excerpt前40字`（空白折叠、按 code point 截断），最多列 50 条并注明 `+N more refs held in the run registry`；绝不写文件全文。
+  - `reconcilePointers(registryRefs, claimedRefs)` 纯函数：按 `source+line` 匹配，claim 带 `snippetHash` 时还要求 hash 命中注册表，返回 `{known, missing}`；未注册/哈希不符的指针在索引文本中输出 `需重新取证: <source>:<line>` 并写入 `details.missingPointers`。`claimedPointers` 的真实来源：`extractClaimedPointers(messages)` 从最新 assistant 消息的 ```json 报告草稿解析 `candidates[].evidenceRefs`（模型生成的 JSON，按信任边界解析，解析失败/非报告形状跳过视为空集）。
+  - `session_before_compact` 处理器只向 stderr 记录 `{source:"incident-p7",event:"session_before_compact",registryRefCount}`，**绝不返回 `{cancel:true}`**；注册表保存在扩展闭包 runtime 中，不随消息压缩清空。
+  - `before_agent_start` 任务层：始终（与 `P7_ENABLED` 无关）返回 `{systemPrompt: event.systemPrompt + "\n\n" + buildTaskSection(caseId)}`，保留 pi 原 system prompt；注入固定调查规则、`log_search`→`read` 核对流程、EvidenceRef 字段/1-based 行号/相对 source/小写 sha256 规则、`需重新取证` 语义、最终回复唯一 ```json 代码块契约（`schemaVersion:1`、当前 `config.caseId`、`candidates` 1..5、`module/causeCode/confidence("confirmed"|"speculative")/evidenceRefs`）、禁止编造 `verifiedExcerpt`、遵守 P1/L4。若 prompt 已含任务层标题则不重复追加。知识层：**Knowledge layer: N/A (not implemented)**。
+- 扩展接线与测试：
+  - `tools/incident-agent/src/index.ts`：`registerLogSearchTool`；`before_agent_start` / `context` / `tool_result` / `session_before_compact` 钩子；`tool_call` 中 grep limit clamp；runtime 增加 `registry`；`logP7` 仅写 stderr。
+  - `tools/incident-agent/test/context-truncate.test.ts`（10 个用例）、`context-log-search.test.ts`（11 个用例）、`context-evidence-registry.test.ts`（8 个用例，共 29 个）。
+  - `tools/incident-agent/test/e2e-p1.test.ts`、`test/trace-terminal.test.ts`：仅把假 pi 的 `on()` 从单 handler 改为 handler 数组并按 pi 语义顺序派发（遇 `{block:true}` 停止），原有 P1/P3b 断言不变。
+  - `tools/incident-agent/scripts/run-p7-smoke.mjs`（真实全局 pi + P3a 服务，P7 on/off 双跑）；`tools/incident-agent/test/README.md` 增加 P7 smoke 说明。
+
+关键片段（`src/index.ts` 的 `tool_result` 与 `context` 接线，节选）：
+
+```ts
+const refs = extractEvidenceRefsFromDetails(event.details);
+if (refs.length > 0) runtime.registry.add(refs);
+const outcome = truncateToolResult(
+  { content: event.content, ...(event.structuredContent !== undefined ? { structuredContent: event.structuredContent } : {}) },
+  { maxLines: runtime.config.limits.maxToolResultLines, maxBytes: runtime.config.limits.maxToolResultBytes },
+);
+if (outcome.kind !== "truncated") return;
+logP7({ event: "truncated", toolName: event.toolName, ...outcome.stats });
+return outcome.result; // details/isError omitted so pi keeps them; structuredContent carried back
+```
+
+```ts
+pi.on("context", (event) => {
+  if (state.kind !== "ready" || !state.runtime.config.features.P7_ENABLED) return;
+  const injection = buildContextWithEvidenceIndex(event.messages, state.runtime.registry);
+  return injection === undefined ? undefined : { messages: injection.messages };
+});
+```
+
+### 2. 为什么
+
+原问题：真实排查中 `read`、`bash cat`、`log_parse`/`log_anomaly` 的输出可能一次把数百行/数十 KB 灌入上下文；若只对内置 `read` 截断，模型可改用 `bash cat` 或自定义工具绕过。另一方面，`grep` 无上限会返回任意多命中；`log_search` 若只给截断结果又无法让模型翻页与复算证据。会话压缩后，之前工具返回的 EvidenceRef 指针会随消息摘要丢失；仅靠模型自述引用无法区分“注册过可复验的指针”和“模型编造的指针”。任务层输出 JSON 契约若不固定，报告形态不稳定。
+
+方案与取舍：
+- 统一挂在 `tool_result` 单钩子，对所有工具生效；先按模型可见文本做行/字节双上限裁剪，保留头/尾 + 异常命中行 + 标记，保证模型能看到截断事实与原始规模；`details` 不参与截断，因此 P2 所需的 `evidenceRefs` 与 P3b trace 导出不受影响。
+- `tool_result` 返回结果时遵循 pi 1.11.0 语义：只回 `content` 导致 pi 丢弃原 `structuredContent`，因此存在时原样带回；省略 `details`/`isError` 保持原值（已在测试中镜像 pi 的合并逻辑验证）。
+- 截断标记的 `M` 口径定义为“模型可见总行数（含标记行）”，从而 `≤ maxLines` 与实际输出行数可同时断言；字节上限通过 code-point 安全裁剪保证，不产生乱码或孤立代理对。
+- `log_search` 把命中上限、`totalHits`、`nextOffset` 一起返回：模型先看到总数再翻页；分页基于命中序号（`offset` 是命中序号，不是文件行号），第二页传 `nextOffset` 自洽。`limit=101` 采取 clamp 到 100 而不是 schema 拒绝，避免模型因一次参数超界拿不到任何结果；同时不向 `details` 加契约外字段，实际 limit 在 content 头部可见。
+- 证据注册表独立于消息数组保存在扩展闭包：压缩只改 `messages`，注册表仍完整；`context` 每次先删旧索引再追加新索引，避免多轮累积 token；索引只放 12 位 hash + 40 字摘要，最多 50 条，绝不放文件全文。
+- 缺失指针检测的数据来源是模型报告草稿本身（最新 assistant 的 ```json `candidates[].evidenceRefs`），不是虚构输入；解析失败视为空集只是不产生误报，不影响索引注入。
+- 任务层放 `before_agent_start` 追加到原 system prompt，不覆盖 pi 自带指令；作为基础任务说明不随 `P7_ENABLED` 关闭。
+
+替代方案与代价：
+- 在各工具 `execute` 里各自截断（如 P3b 曾提出）：会漏掉内置 `read`/`bash`，且逻辑分散；统一 `tool_result` 钩子是唯一覆盖内置与自定义工具的通道。
+- 只做头+尾不做命中片段：实现更简单，但会把 400 行日志中间的 `OutOfMemoryError`/`ERROR` 行一起裁掉，模型还需额外 `log_search` 才能看到关键异常；加入最多 10 行命中保留，代价是选择逻辑略复杂。
+- `log_search` 每次流式读文件：对小案例文件无必要；当前 `readFileSync` 简单可靠，超大文件会整读进内存，记入遗留。
+- 把 evidenceRefs 注入成工具消息或 assistant 消息：会破坏角色序列/语义；用 pi 官方 `context` 钩子追加 `custom` 消息，`convertToLlm` 会转成 `user` 消息，合法且可被下一轮模型看到。
+- 在 `session_before_compact` 取消压缩来保上下文：违反压缩设计且会阻断长会话；不取消，仅记录注册表计数并通过 `context` 重新注入索引。
+
+开关与回滚（`P7_ENABLED=false`）：
+- `tool_result` 不截断、不收集注册表；`context` 钩子 inert（不注入任何消息）；`grep` limit 不 clamp；`session_before_compact` 仍只读记录、不取消。
+- `log_search` 仍注册且根路径检查/敏感文件检查仍生效；返回全部命中（省略 limit 时）或按显式 limit 切片，`nextOffset=null`、`truncated=false`，不做 100 上限。
+- 回滚只需把运行配置的 `features.P7_ENABLED` 改回 `false`，无需改代码或重启服务配置（同一扩展行为由运行期 config 控制）；任务层 `before_agent_start` 注入按设计始终保留。
+- 牺牲：`P7_ENABLED=false` 基线仍保留 `log_search` 工具与任务层提示，因此不是“完全无 P7 痕迹”的对照；任务层输出契约是基本任务说明，不纳入 P7 消融变量。
+
+### 3. 过程中遇到的问题
+
+1. **运行时导入 `isToolCallEventType` 导致 vitest 失败**：给 P7 的 `tool_call` 处理器最初从 `@earendil-works/pi-coding-agent` 运行时导入 `isToolCallEventType` 做 grep 窄化；`e2e-p1.test.ts`、`trace-terminal.test.ts` 两个套件在导入扩展时报解析失败（vitest 下该包仅有类型解析，运行时由全局 pi 提供）。处理：移除运行时导入，改为 `event.toolName !== "grep"` 早返回 + 在注释说明 `CustomToolCallEvent.toolName` 为 `string` 无法让联合窄化后对 `event.input` 做 `{ limit?: unknown }` 断言。此前的 tsc 仍为 0 错误。
+2. **假 pi 单事件只存一个 handler**：P1 与 P7 各自注册 `tool_call` 处理器，原有 `e2e-p1.test.ts` / `trace-terminal.test.ts` 的假 pi 用 `handlers.set(event, handler)` 会覆盖 P1 处理器。处理：两处假 pi 改为 `handler[]` 并按 pi 语义顺序派发、遇 `{block:true}` 停止；未改任何既有断言，P1/P3b 回归全部通过。
+3. **首次运行新测试出现 3 个失败（均为测试期望/类型问题，非实现缺陷）**：
+   - `truncateUtf8("中文测试", 7)` 期望 `"中文…"`，但 3 字节省略号下只剩 4 字节预算，正确结果是 `"中…"`；把断言改为 `maxBytes=10` 期待 `"中文…"`。
+   - 混合 content 测试把 `"first"` 与 400 行文本作为两个 text 块，实现按约定合并文本块后原始行数应为 401 而非 400；改为 400 行文本 + image 块验证非文本保留与位置/structuredContent。
+   - 证据索引测试对 40 字摘要期望写成了约 46 字前缀；按实际口径 40 code points（39 字 + `…`）修正断言。
+   - `tsc` 报测试中镜像 pi 合并结果的 `merged.details` 推断类型不接受 unknown 赋值；显式声明 `details: unknown` 并收窄读取。
+4. **字节/行预算退化分支**：复查 `truncate.ts` 时发现极小块预算下 `fitLinesToBytes` 返回空列表但标记仍写旧 `shownLines`（标记自洽性破坏）。处理：循环在行数变化时重算标记并继续收敛；正常配置（60/8192）路径不变，已有测试继续通过。
+5. **真实 smoke 首跑的检查口径错误**：首轮 P7 smoke 的 `logSearchTraceOk` 额外要求 `log_search` trace 记录 `evidenceRefs.length > 0`，实际 trace 中 `log_search` 状态 `ok/none` 但 `evidenceRefs: []`——P3b 的 `trace/terminal.ts` 只从诊断工具 `details.service`/`details.tool` 读取 evidenceRefs，P7 `log_search` 的 `details.evidenceRefs` 未进入 trace 字段。按任务验收只要求 `log_search` 出现在 trace 且 `status=ok`，因此修正 smoke 检查为 `status==="ok" && errorKind==="none"`，并在遗留项如实记录 trace evidenceRefs 为空这一边界；未改 P3b 导出器以保持 P7 修改范围不扩散（如后续 T2 需要 `log_search` trace 引用，可在 P3b 模块补充通用 details 解析）。
+6. 第二轮真实 smoke 全部检查通过，无其他阻塞问题；未编造失败史。
+
+### 4. 验证结果
+
+- **扩展 vitest 全量（含 P1/P3b 回归）**：
+  `node node_modules/vitest/dist/cli.js --run --config tools/incident-agent/vitest.config.ts`
+  退出码 `0`，`Test Files 14 passed (14)`，`Tests 120 passed (120)`（基线 91 + 新增 29：`context-truncate.test.ts` 10、`context-log-search.test.ts` 11、`context-evidence-registry.test.ts` 8；新用例覆盖：400 行 read/bash/自定义工具截断与标记口径、短输出不变、单行超长/多字节不切碎、混合 image 保留、`structuredContent`/`details.evidenceRefs` 保留、P7 off 不变、400 行文件 150 命中分页两页与 `nextOffset=null`、`limit=101` clamp、CRLF/CR 行号与独立 SHA-256 对比、非法正则与 literal、根外/穿越/符号链接/敏感/缺失文件在 P7 on/off 均拦截、P1 `log_search` L1、grep clamp 纯函数与 `tool_call` 原地修改、P7 off 基线全量返回、注册表去重/紧凑索引/上限 50、压缩后索引保留且不叠加、`需重新取证` 与 `missingPointers`、畸形报告跳过、`before_agent_start` 追加且不重复、P7 off context inert）。
+  完整输出：`artifacts/raw/p7/vitest.log`。
+- **扩展类型检查**：`node node_modules/typescript/bin/tsc --noEmit -p tools/incident-agent/tsconfig.json` 退出码 `0`（无输出），日志 `artifacts/raw/p7/tsc.log`（0 字节）。
+- **根仓库检查**：`npm run check` 退出码 `0`（install lock / pinned deps / entry graphs / p4 biome / biome / p4 mutation paths / tsc coding-agent examples / browser smoke / ts imports / model type comparisons / p4 tsc / runtime deps / p4 machine paths / tsc 全部通过）；完整输出 `artifacts/raw/p7/npm-check.log`。
+- **真实全局 pi smoke（P7 on vs off，`node tools/incident-agent/scripts/run-p7-smoke.mjs`）**：`case-big`（400 行 `app.log`），全局 pi `1.11.0`（`C:/Users/15798/.workbuddy/binaries/node/versions/22.23.4-6/pi`），`--model deepseek/deepseek-flash --thinking low`，P3a 诊断服务每次独立临时端口启动并按 PID `taskkill /T /F` 清理，DeepSeek Key 由 Python winreg 注入子进程且未打印/落盘；退出码 `0`，`checks` 全 true，`failures=[]`。对比数字（来自 `artifacts/raw/p7/summary.json`）：
+  - Run A（`P7_ENABLED=true`，`runId=p7-smoke-on-1798121707588`，port `59153`，service pid `131620`，stopped `true`，latency `6307ms`，exit `0`）：4 次工具调用——`bash(cat app.log)` 模型可见 60 行/6117 bytes/含 `[truncated:` 标记（原始 400 行/40117 bytes）；`log_search(OutOfMemory|OOM)` 12 行/1437 bytes；`log_parse(app.log)` 2 行原始 9030 bytes → 截断到 8192 bytes/3 行（2 内容行+标记）；`log_anomaly(app.log)` 8984→8192 bytes/3 行。stderr 捕获 **3** 条 `incident-p7` `truncated` 事件（bash 400→60 行/40117→6117 bytes；log_parse 2→3 行/9030→8192；log_anomaly 2→3 行/8984→8192），0 条 grep clamp / compact 事件。trace 4 条记录 `seq=1..4` 全合法，`bash ok/none`、`log_search ok/none`、`log_parse ok/none evidenceRefs=16`、`log_anomaly ok/none evidenceRefs=16`；`logSearchTraceOk=true`（注：trace 中 `log_search` 的 `evidenceRefs` 为 0，见遗留）。最终回复可提取唯一 ```json 报告：`top1.module=gateway-svc`、`top1.causeCode=OOM_HEAP`、`confidence=confirmed`、`evidenceRefCount=3`、`mentionsHeapOom=true`。
+  - Run B（`P7_ENABLED=false`，其余配置相同，`runId=p7-smoke-off-1798121714856`，port `52788`，service pid `125376`，stopped `true`，latency `6079ms`，exit `0`）：4 次工具调用——`bash(cat app.log)` 400 行/40117 bytes 无标记；`log_search` 12 行/1436 bytes（P7 off 基线无上限/无分页截断语义但本次命中少）；`log_parse` 2 行/9030 bytes 未截断；`log_anomaly` 2 行/8984 bytes 未截断。stderr 捕获 **0** 条 `incident-p7` 事件。trace 4 条 `seq=1..4` 合法；最终回复可提取 ```json 报告：`top1.module=gateway-svc`、`top1.causeCode=OOM_HEAP`、`confidence=confirmed`、`evidenceRefCount=2`、`mentionsHeapOom=true`。
+  - 两次运行：stdout 均为合法 JSONL（无解析错误），trace 15 字段集与状态组合合法，`caseToken` 与 API Key 未出现在 stdout/stderr/trace/audit/service log（`secretsAbsent=true`），服务进程清理成功，无孤儿进程。
+  - 原始产物（仓库相对路径，均已 gitignore）：`artifacts/raw/p7/summary.json`、`smoke-run.log`、`smoke-p7-on.jsonl`、`smoke-p7-on.stderr.log`、`smoke-p7-on.raw-trace.jsonl`、`smoke-p7-on.policy-audit.jsonl`、`smoke-p7-on.service.log`、`smoke-p7-on.summary.json` 及对应 `smoke-p7-off.*`。
+- **未做对比**：本轮只做单次 case-big 的 P7 on/off 行为验证（截断事件 3 vs 0、输出行/字节 60/6117 vs 400/40117），未做多次重复或 P4 批量统计；模型侧 top1 两次都命中 `gateway-svc/OOM_HEAP`，不构成统计对比。P2/P8 尚未实现，未验证最终报告重写/任务门禁。
+
+### 5. 遗留与下一步
+
+- **知识层 N/A**：按任务要求未实现 RAG/向量检索/外部知识检索；当前仅完成任务层、会话层证据索引、工具层截断三层，文档与代码注释明确标注 `Knowledge layer: N/A (not implemented)`。
+- **`log_search` trace evidenceRefs 为空**：P3b `src/trace/terminal.ts` 仅从诊断工具 `details` 提取 evidenceRefs，`log_search` 在 trace 中为 `ok/none` 且 `evidenceRefs: []`（details 内 evidenceRefs 完整并对模型/注册表可用）；契约允许 `[]`，若后续 T2/T1 需要 trace 聚合搜索证据，可在 P3b 模块增加通用 details.evidenceRefs 解析并同步测试。
+- **截断粒度**：单行超长 JSON（如 `log_parse` 的 9KB 单行摘要）按字节裁剪后会以 `…` 截断在 JSON 中间，模型看到的是截断文本但 `details` 完整；这是 8192 字节硬上限的固有结果，模型可改用 `log_search`/分页或 `read` 窗口获取细粒度内容。
+- **命中行策略是固定关键词启发式**：保留最多 10 条含 `ERROR/FATAL/Exception/OutOfMemory/OOM/POOL_EXHAUSTED/DOWNSTREAM_TIMEOUT/PANIC` 的中间行；若异常关键词不在该集合中，则仅保留头/尾（仍满足截断上限与标记验收）。
+- **`log_search` 一次性读文件**：使用 `readFileSync(..., "utf8")` 整读后按行扫描；当前合成案例几百至数千行可接受，超大日志文件可按行流式优化（当前未做）。匹配正则未限制回溯复杂度，依赖模型输入规模与行级匹配；后续如需可加超时/RE2 约束。
+- **证据注册表生命周期**：run 级闭包内 Map，不去重跨 run；`session_before_compact` 不取消压缩，仅记录计数；注册表上限只作用于注入索引（50 条 + 摘要 40 字），Map 本身保留全部已收集 refs 以支持缺失指针核对。
+- **P7 off 基线保留 `log_search` 与任务层**：按契约 `P7_ENABLED=false` 只关闭截断、grep 限制、context 注入与注册表收集，`log_search` 工具始终注册（根路径检查仍开启），任务层提示始终注入；P4 的 P7 消融需在 manifest/config 中明确这一点，避免把任务层差异误算入 P7 变量。
+- **手动/交互**：P7 为纯扩展钩子，无 TUI 交互改动；真实 smoke 为非交互 `--mode json`，未做 TUI 场景验证。
+
+### 6. 后续修正
+
+（暂无）
