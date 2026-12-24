@@ -1,0 +1,2 @@
+{"commit":"a1b2c3d","service":"payment-svc","ts":"2026-12-20T13:59:00.000Z","author":"ci","summary":"config: lower Hikari maxPoolSize from 50 to 5 for canary test"}
+{"commit":"9f8e7d6","service":"search-svc","ts":"2026-12-20T13:57:00.000Z","author":"ci","summary":"feat: adjust search index refresh interval (unrelated)"}

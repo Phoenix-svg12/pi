@@ -49,3 +49,21 @@ packages/agent/docs/extensions/pi-server-artifact/index.md
 
 # The p4 test runner's recorded timings: each checkout's own (apps/p4/scripts/test.ts --record).
 apps/p4/test/timings.json
+
+# --- fork secondary dev ignores ---
+.env.*
+!.env.example
+*.key
+.venv/
+__pycache__/
+*.pyc
+tools/diag_service/*.db
+tools/diag_service/*.sqlite
+tools/diag_service/*.sqlite3
+.trace/
+svc.log
+artifacts/raw/
+artifacts/tmp/
+.sandbox-scratch/
+*.pid
+!fixtures/**/app.log

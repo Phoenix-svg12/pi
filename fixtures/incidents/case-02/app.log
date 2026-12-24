@@ -1,0 +1,200 @@
+2026-12-20T14:10:00.000Z WARN  [order-svc] cache miss key=sku_3000 fallback=db
+2026-12-20T14:10:02.000Z INFO  [order-svc] order created orderId=ORD-5001 status=NEW
+2026-12-20T14:10:04.000Z INFO  [order-svc] order created orderId=ORD-5002 status=NEW
+2026-12-20T14:10:06.000Z INFO  [order-svc] order created orderId=ORD-5003 status=NEW
+2026-12-20T14:10:08.000Z INFO  [order-svc] order created orderId=ORD-5004 status=NEW
+2026-12-20T14:10:10.000Z INFO  [order-svc] order created orderId=ORD-5005 status=NEW
+2026-12-20T14:10:12.000Z INFO  [order-svc] order created orderId=ORD-5006 status=NEW
+2026-12-20T14:10:14.000Z INFO  [order-svc] order created orderId=ORD-5007 status=NEW
+2026-12-20T14:10:16.000Z INFO  [order-svc] order created orderId=ORD-5008 status=NEW
+2026-12-20T14:10:18.000Z INFO  [order-svc] order created orderId=ORD-5009 status=NEW
+2026-12-20T14:10:20.000Z INFO  [order-svc] order created orderId=ORD-5010 status=NEW
+2026-12-20T14:10:22.000Z INFO  [inventory-svc] reserve ok stockId=S11
+2026-12-20T14:10:24.000Z INFO  [order-svc] order created orderId=ORD-5012 status=NEW
+2026-12-20T14:10:26.000Z INFO  [order-svc] order created orderId=ORD-5013 status=NEW
+2026-12-20T14:10:28.000Z INFO  [order-svc] order created orderId=ORD-5014 status=NEW
+2026-12-20T14:10:30.000Z INFO  [order-svc] order created orderId=ORD-5015 status=NEW
+2026-12-20T14:10:32.000Z INFO  [order-svc] order created orderId=ORD-5016 status=NEW
+2026-12-20T14:10:34.000Z WARN  [order-svc] cache miss key=sku_3017 fallback=db
+2026-12-20T14:10:36.000Z INFO  [order-svc] order created orderId=ORD-5018 status=NEW
+2026-12-20T14:10:38.000Z INFO  [order-svc] order created orderId=ORD-5019 status=NEW
+2026-12-20T14:10:40.000Z WARN  [order-svc] long gc pause detected (young gc) durationMs=200
+2026-12-20T14:10:42.000Z INFO  [order-svc] order created orderId=ORD-5021 status=NEW
+2026-12-20T14:10:44.000Z INFO  [inventory-svc] reserve ok stockId=S22
+2026-12-20T14:10:46.000Z INFO  [order-svc] order created orderId=ORD-5023 status=NEW
+2026-12-20T14:10:48.000Z INFO  [order-svc] order created orderId=ORD-5024 status=NEW
+2026-12-20T14:10:50.000Z INFO  [order-svc] order created orderId=ORD-5025 status=NEW
+2026-12-20T14:10:52.000Z INFO  [order-svc] order created orderId=ORD-5026 status=NEW
+2026-12-20T14:10:54.000Z INFO  [order-svc] order created orderId=ORD-5027 status=NEW
+2026-12-20T14:10:56.000Z INFO  [order-svc] order created orderId=ORD-5028 status=NEW
+2026-12-20T14:10:58.000Z INFO  [order-svc] order created orderId=ORD-5029 status=NEW
+2026-12-20T14:11:00.000Z INFO  [order-svc] order created orderId=ORD-5030 status=NEW
+2026-12-20T14:11:02.000Z INFO  [order-svc] order created orderId=ORD-5031 status=NEW
+2026-12-20T14:11:04.000Z INFO  [order-svc] order created orderId=ORD-5032 status=NEW
+2026-12-20T14:11:06.000Z INFO  [inventory-svc] reserve ok stockId=S33
+2026-12-20T14:11:08.000Z WARN  [order-svc] cache miss key=sku_3034 fallback=db
+2026-12-20T14:11:10.000Z WARN  [order-svc] long gc pause detected (young gc) durationMs=215
+2026-12-20T14:11:12.000Z INFO  [order-svc] order created orderId=ORD-5036 status=NEW
+2026-12-20T14:11:14.000Z INFO  [order-svc] order created orderId=ORD-5037 status=NEW
+2026-12-20T14:11:16.000Z INFO  [order-svc] order created orderId=ORD-5038 status=NEW
+2026-12-20T14:11:18.000Z INFO  [order-svc] order created orderId=ORD-5039 status=NEW
+2026-12-20T14:11:20.000Z INFO  [order-svc] order created orderId=ORD-5040 status=NEW
+2026-12-20T14:11:22.000Z INFO  [order-svc] order created orderId=ORD-5041 status=NEW
+2026-12-20T14:11:24.000Z INFO  [order-svc] order created orderId=ORD-5042 status=NEW
+2026-12-20T14:11:26.000Z INFO  [order-svc] order created orderId=ORD-5043 status=NEW
+2026-12-20T14:11:28.000Z INFO  [inventory-svc] reserve ok stockId=S44
+2026-12-20T14:11:30.000Z ERROR [order-svc] downstream call POST /inventory/reserve timeout after 2000ms target=inventory-svc (DOWNSTREAM_TIMEOUT)
+2026-12-20T14:11:32.000Z INFO  [order-svc] order created orderId=ORD-5046 status=NEW
+2026-12-20T14:11:34.000Z INFO  [order-svc] order created orderId=ORD-5047 status=NEW
+2026-12-20T14:11:36.000Z ERROR [order-svc] downstream call POST /inventory/reserve timeout after 2000ms target=inventory-svc (DOWNSTREAM_TIMEOUT)
+2026-12-20T14:11:38.000Z INFO  [order-svc] order created orderId=ORD-5049 status=NEW
+2026-12-20T14:11:40.000Z INFO  [order-svc] order created orderId=ORD-5050 status=NEW
+2026-12-20T14:11:42.000Z WARN  [order-svc] cache miss key=sku_3051 fallback=db
+2026-12-20T14:11:44.000Z WARN  [order-svc] long gc pause detected (young gc) durationMs=232
+2026-12-20T14:11:46.000Z INFO  [order-svc] order created orderId=ORD-5053 status=NEW
+2026-12-20T14:11:48.000Z ERROR [order-svc] downstream call POST /inventory/reserve timeout after 2000ms target=inventory-svc (DOWNSTREAM_TIMEOUT)
+2026-12-20T14:11:50.000Z INFO  [inventory-svc] reserve ok stockId=S5
+2026-12-20T14:11:52.000Z INFO  [order-svc] order created orderId=ORD-5056 status=NEW
+2026-12-20T14:11:54.000Z ERROR [order-svc] downstream call POST /inventory/reserve timeout after 2000ms target=inventory-svc (DOWNSTREAM_TIMEOUT)
+2026-12-20T14:11:56.000Z WARN  [order-svc] retry reserve for orderId=ORD-4058 attempt=2 (RETRY_STORM)
+2026-12-20T14:11:58.000Z INFO  [order-svc] order created orderId=ORD-5059 status=NEW
+2026-12-20T14:12:00.000Z ERROR [order-svc] downstream call POST /inventory/reserve timeout after 2000ms target=inventory-svc (DOWNSTREAM_TIMEOUT)
+2026-12-20T14:12:02.000Z INFO  [order-svc] order created orderId=ORD-5061 status=NEW
+2026-12-20T14:12:04.000Z INFO  [order-svc] order created orderId=ORD-5062 status=NEW
+2026-12-20T14:12:06.000Z ERROR [order-svc] downstream call POST /inventory/reserve timeout after 2000ms target=inventory-svc (DOWNSTREAM_TIMEOUT)
+2026-12-20T14:12:08.000Z INFO  [order-svc] order created orderId=ORD-5064 status=NEW
+2026-12-20T14:12:10.000Z WARN  [order-svc] retry reserve for orderId=ORD-4065 attempt=3 (RETRY_STORM)
+2026-12-20T14:12:12.000Z ERROR [order-svc] downstream call POST /inventory/reserve timeout after 2000ms target=inventory-svc (DOWNSTREAM_TIMEOUT)
+2026-12-20T14:12:14.000Z INFO  [order-svc] order created orderId=ORD-5067 status=NEW
+2026-12-20T14:12:16.000Z WARN  [order-svc] cache miss key=sku_3068 fallback=db
+2026-12-20T14:12:18.000Z ERROR [order-svc] downstream call POST /inventory/reserve timeout after 2000ms target=inventory-svc (DOWNSTREAM_TIMEOUT)
+2026-12-20T14:12:20.000Z WARN  [order-svc] long gc pause detected (young gc) durationMs=250
+2026-12-20T14:12:22.000Z INFO  [order-svc] order created orderId=ORD-5071 status=NEW
+2026-12-20T14:12:24.000Z ERROR [order-svc] downstream call POST /inventory/reserve timeout after 2000ms target=inventory-svc (DOWNSTREAM_TIMEOUT)
+2026-12-20T14:12:26.000Z INFO  [order-svc] order created orderId=ORD-5073 status=NEW
+2026-12-20T14:12:28.000Z INFO  [order-svc] order created orderId=ORD-5074 status=NEW
+2026-12-20T14:12:30.000Z ERROR [order-svc] downstream call POST /inventory/reserve timeout after 2000ms target=inventory-svc (DOWNSTREAM_TIMEOUT)
+2026-12-20T14:12:32.000Z INFO  [order-svc] order created orderId=ORD-5076 status=NEW
+2026-12-20T14:12:34.000Z INFO  [inventory-svc] reserve ok stockId=S27
+2026-12-20T14:12:36.000Z ERROR [order-svc] downstream call POST /inventory/reserve timeout after 2000ms target=inventory-svc (DOWNSTREAM_TIMEOUT)
+2026-12-20T14:12:38.000Z WARN  [order-svc] retry reserve for orderId=ORD-4079 attempt=3 (RETRY_STORM)
+2026-12-20T14:12:40.000Z INFO  [order-svc] order created orderId=ORD-5080 status=NEW
+2026-12-20T14:12:42.000Z ERROR [order-svc] downstream call POST /inventory/reserve timeout after 2000ms target=inventory-svc (DOWNSTREAM_TIMEOUT)
+2026-12-20T14:12:44.000Z INFO  [order-svc] order created orderId=ORD-5082 status=NEW
+2026-12-20T14:12:46.000Z INFO  [order-svc] order created orderId=ORD-5083 status=NEW
+2026-12-20T14:12:48.000Z ERROR [order-svc] downstream call POST /inventory/reserve timeout after 2000ms target=inventory-svc (DOWNSTREAM_TIMEOUT)
+2026-12-20T14:12:50.000Z WARN  [order-svc] cache miss key=sku_3085 fallback=db
+2026-12-20T14:12:52.000Z WARN  [order-svc] retry reserve for orderId=ORD-4086 attempt=2 (RETRY_STORM)
+2026-12-20T14:12:54.000Z ERROR [order-svc] downstream call POST /inventory/reserve timeout after 2000ms target=inventory-svc (DOWNSTREAM_TIMEOUT)
+2026-12-20T14:12:56.000Z INFO  [inventory-svc] reserve ok stockId=S38
+2026-12-20T14:12:58.000Z INFO  [order-svc] order created orderId=ORD-5089 status=NEW
+2026-12-20T14:13:00.000Z ERROR [order-svc] downstream call POST /inventory/reserve timeout after 2000ms target=inventory-svc (DOWNSTREAM_TIMEOUT)
+2026-12-20T14:13:02.000Z INFO  [order-svc] order created orderId=ORD-5091 status=NEW
+2026-12-20T14:13:04.000Z INFO  [order-svc] order created orderId=ORD-5092 status=NEW
+2026-12-20T14:13:06.000Z ERROR [order-svc] downstream call POST /inventory/reserve timeout after 2000ms target=inventory-svc (DOWNSTREAM_TIMEOUT)
+2026-12-20T14:13:08.000Z INFO  [order-svc] order created orderId=ORD-5094 status=NEW
+2026-12-20T14:13:10.000Z INFO  [order-svc] order created orderId=ORD-5095 status=NEW
+2026-12-20T14:13:12.000Z ERROR [order-svc] downstream call POST /inventory/reserve timeout after 2000ms target=inventory-svc (DOWNSTREAM_TIMEOUT)
+2026-12-20T14:13:14.000Z INFO  [order-svc] order created orderId=ORD-5097 status=NEW
+2026-12-20T14:13:16.000Z INFO  [order-svc] order created orderId=ORD-5098 status=NEW
+2026-12-20T14:13:18.000Z ERROR [order-svc] downstream call POST /inventory/reserve timeout after 2000ms target=inventory-svc (DOWNSTREAM_TIMEOUT)
+2026-12-20T14:13:20.000Z WARN  [order-svc] retry reserve for orderId=ORD-4100 attempt=2 (RETRY_STORM)
+2026-12-20T14:13:22.000Z INFO  [order-svc] order created orderId=ORD-5101 status=NEW
+2026-12-20T14:13:24.000Z WARN  [order-svc] cache miss key=sku_3102 fallback=db
+2026-12-20T14:13:26.000Z INFO  [order-svc] order created orderId=ORD-5103 status=NEW
+2026-12-20T14:13:28.000Z INFO  [order-svc] order created orderId=ORD-5104 status=NEW
+2026-12-20T14:13:30.000Z ERROR [order-svc] downstream call POST /inventory/reserve timeout after 2000ms target=inventory-svc (DOWNSTREAM_TIMEOUT)
+2026-12-20T14:13:32.000Z INFO  [order-svc] order created orderId=ORD-5106 status=NEW
+2026-12-20T14:13:34.000Z WARN  [order-svc] retry reserve for orderId=ORD-4107 attempt=3 (RETRY_STORM)
+2026-12-20T14:13:36.000Z ERROR [order-svc] downstream call POST /inventory/reserve timeout after 2000ms target=inventory-svc (DOWNSTREAM_TIMEOUT)
+2026-12-20T14:13:38.000Z INFO  [order-svc] order created orderId=ORD-5109 status=NEW
+2026-12-20T14:13:40.000Z INFO  [inventory-svc] reserve ok stockId=S10
+2026-12-20T14:13:42.000Z ERROR [order-svc] downstream call POST /inventory/reserve timeout after 2000ms target=inventory-svc (DOWNSTREAM_TIMEOUT)
+2026-12-20T14:13:44.000Z INFO  [order-svc] order created orderId=ORD-5112 status=NEW
+2026-12-20T14:13:46.000Z INFO  [order-svc] order created orderId=ORD-5113 status=NEW
+2026-12-20T14:13:48.000Z ERROR [order-svc] downstream call POST /inventory/reserve timeout after 2000ms target=inventory-svc (DOWNSTREAM_TIMEOUT)
+2026-12-20T14:13:50.000Z INFO  [order-svc] order created orderId=ORD-5115 status=NEW
+2026-12-20T14:13:52.000Z INFO  [order-svc] order created orderId=ORD-5116 status=NEW
+2026-12-20T14:13:54.000Z ERROR [order-svc] downstream call POST /inventory/reserve timeout after 2000ms target=inventory-svc (DOWNSTREAM_TIMEOUT)
+2026-12-20T14:13:56.000Z INFO  [order-svc] order created orderId=ORD-5118 status=NEW
+2026-12-20T14:13:58.000Z WARN  [order-svc] cache miss key=sku_3119 fallback=db
+2026-12-20T14:14:00.000Z ERROR [order-svc] downstream call POST /inventory/reserve timeout after 2000ms target=inventory-svc (DOWNSTREAM_TIMEOUT)
+2026-12-20T14:14:02.000Z WARN  [order-svc] retry reserve for orderId=ORD-4121 attempt=3 (RETRY_STORM)
+2026-12-20T14:14:04.000Z INFO  [order-svc] order created orderId=ORD-5122 status=NEW
+2026-12-20T14:14:06.000Z ERROR [order-svc] downstream call POST /inventory/reserve timeout after 2000ms target=inventory-svc (DOWNSTREAM_TIMEOUT)
+2026-12-20T14:14:08.000Z INFO  [order-svc] order created orderId=ORD-5124 status=NEW
+2026-12-20T14:14:10.000Z INFO  [order-svc] order created orderId=ORD-5125 status=NEW
+2026-12-20T14:14:12.000Z ERROR [order-svc] downstream call POST /inventory/reserve timeout after 2000ms target=inventory-svc (DOWNSTREAM_TIMEOUT)
+2026-12-20T14:14:14.000Z INFO  [order-svc] order created orderId=ORD-5127 status=NEW
+2026-12-20T14:14:16.000Z WARN  [order-svc] retry reserve for orderId=ORD-4128 attempt=2 (RETRY_STORM)
+2026-12-20T14:14:18.000Z ERROR [order-svc] downstream call POST /inventory/reserve timeout after 2000ms target=inventory-svc (DOWNSTREAM_TIMEOUT)
+2026-12-20T14:14:20.000Z INFO  [order-svc] order created orderId=ORD-5130 status=NEW
+2026-12-20T14:14:22.000Z INFO  [order-svc] order created orderId=ORD-5131 status=NEW
+2026-12-20T14:14:24.000Z ERROR [order-svc] downstream call POST /inventory/reserve timeout after 2000ms target=inventory-svc (DOWNSTREAM_TIMEOUT)
+2026-12-20T14:14:26.000Z INFO  [order-svc] order created orderId=ORD-5133 status=NEW
+2026-12-20T14:14:28.000Z INFO  [order-svc] order created orderId=ORD-5134 status=NEW
+2026-12-20T14:14:30.000Z ERROR [order-svc] downstream call POST /inventory/reserve timeout after 2000ms target=inventory-svc (DOWNSTREAM_TIMEOUT)
+2026-12-20T14:14:32.000Z WARN  [order-svc] cache miss key=sku_3136 fallback=db
+2026-12-20T14:14:34.000Z INFO  [order-svc] order created orderId=ORD-5137 status=NEW
+2026-12-20T14:14:36.000Z ERROR [order-svc] downstream call POST /inventory/reserve timeout after 2000ms target=inventory-svc (DOWNSTREAM_TIMEOUT)
+2026-12-20T14:14:38.000Z INFO  [order-svc] order created orderId=ORD-5139 status=NEW
+2026-12-20T14:14:40.000Z INFO  [order-svc] order created orderId=ORD-5140 status=NEW
+2026-12-20T14:14:42.000Z ERROR [order-svc] downstream call POST /inventory/reserve timeout after 2000ms target=inventory-svc (DOWNSTREAM_TIMEOUT)
+2026-12-20T14:14:44.000Z WARN  [order-svc] retry reserve for orderId=ORD-4142 attempt=2 (RETRY_STORM)
+2026-12-20T14:14:46.000Z INFO  [inventory-svc] reserve ok stockId=S43
+2026-12-20T14:14:48.000Z ERROR [order-svc] downstream call POST /inventory/reserve timeout after 2000ms target=inventory-svc (DOWNSTREAM_TIMEOUT)
+2026-12-20T14:14:50.000Z INFO  [order-svc] order created orderId=ORD-5145 status=NEW
+2026-12-20T14:14:52.000Z INFO  [order-svc] order created orderId=ORD-5146 status=NEW
+2026-12-20T14:14:54.000Z ERROR [order-svc] downstream call POST /inventory/reserve timeout after 2000ms target=inventory-svc (DOWNSTREAM_TIMEOUT)
+2026-12-20T14:14:56.000Z INFO  [order-svc] order created orderId=ORD-5148 status=NEW
+2026-12-20T14:14:58.000Z WARN  [order-svc] retry reserve for orderId=ORD-4149 attempt=3 (RETRY_STORM)
+2026-12-20T14:15:00.000Z INFO  [order-svc] order created orderId=ORD-5150 status=NEW
+2026-12-20T14:15:02.000Z INFO  [order-svc] order created orderId=ORD-5151 status=NEW
+2026-12-20T14:15:04.000Z INFO  [order-svc] order created orderId=ORD-5152 status=NEW
+2026-12-20T14:15:06.000Z WARN  [order-svc] cache miss key=sku_3153 fallback=db
+2026-12-20T14:15:08.000Z INFO  [inventory-svc] reserve ok stockId=S4
+2026-12-20T14:15:10.000Z INFO  [order-svc] order created orderId=ORD-5155 status=NEW
+2026-12-20T14:15:12.000Z WARN  [order-svc] retry reserve for orderId=ORD-4156 attempt=2 (RETRY_STORM)
+2026-12-20T14:15:14.000Z INFO  [order-svc] order created orderId=ORD-5157 status=NEW
+2026-12-20T14:15:16.000Z INFO  [order-svc] order created orderId=ORD-5158 status=NEW
+2026-12-20T14:15:18.000Z INFO  [order-svc] order created orderId=ORD-5159 status=NEW
+2026-12-20T14:15:20.000Z INFO  [order-svc] order created orderId=ORD-5160 status=NEW
+2026-12-20T14:15:22.000Z INFO  [order-svc] order created orderId=ORD-5161 status=NEW
+2026-12-20T14:15:24.000Z INFO  [order-svc] order created orderId=ORD-5162 status=NEW
+2026-12-20T14:15:26.000Z INFO  [order-svc] order created orderId=ORD-5163 status=NEW
+2026-12-20T14:15:28.000Z INFO  [order-svc] order created orderId=ORD-5164 status=NEW
+2026-12-20T14:15:30.000Z INFO  [inventory-svc] reserve ok stockId=S15
+2026-12-20T14:15:32.000Z INFO  [order-svc] order created orderId=ORD-5166 status=NEW
+2026-12-20T14:15:34.000Z INFO  [order-svc] order created orderId=ORD-5167 status=NEW
+2026-12-20T14:15:36.000Z INFO  [order-svc] order created orderId=ORD-5168 status=NEW
+2026-12-20T14:15:38.000Z INFO  [order-svc] order created orderId=ORD-5169 status=NEW
+2026-12-20T14:15:40.000Z WARN  [order-svc] cache miss key=sku_3170 fallback=db
+2026-12-20T14:15:42.000Z INFO  [order-svc] order created orderId=ORD-5171 status=NEW
+2026-12-20T14:15:44.000Z INFO  [order-svc] order created orderId=ORD-5172 status=NEW
+2026-12-20T14:15:46.000Z INFO  [order-svc] order created orderId=ORD-5173 status=NEW
+2026-12-20T14:15:48.000Z INFO  [order-svc] order created orderId=ORD-5174 status=NEW
+2026-12-20T14:15:50.000Z INFO  [order-svc] order created orderId=ORD-5175 status=NEW
+2026-12-20T14:15:52.000Z INFO  [inventory-svc] reserve ok stockId=S26
+2026-12-20T14:15:54.000Z INFO  [order-svc] order created orderId=ORD-5177 status=NEW
+2026-12-20T14:15:56.000Z INFO  [order-svc] order created orderId=ORD-5178 status=NEW
+2026-12-20T14:15:58.000Z INFO  [order-svc] order created orderId=ORD-5179 status=NEW
+2026-12-20T14:16:00.000Z INFO  [order-svc] order created orderId=ORD-5180 status=NEW
+2026-12-20T14:16:02.000Z INFO  [order-svc] order created orderId=ORD-5181 status=NEW
+2026-12-20T14:16:04.000Z INFO  [order-svc] order created orderId=ORD-5182 status=NEW
+2026-12-20T14:16:06.000Z INFO  [order-svc] order created orderId=ORD-5183 status=NEW
+2026-12-20T14:16:08.000Z INFO  [order-svc] order created orderId=ORD-5184 status=NEW
+2026-12-20T14:16:10.000Z INFO  [order-svc] order created orderId=ORD-5185 status=NEW
+2026-12-20T14:16:12.000Z INFO  [order-svc] order created orderId=ORD-5186 status=NEW
+2026-12-20T14:16:14.000Z WARN  [order-svc] cache miss key=sku_3187 fallback=db
+2026-12-20T14:16:16.000Z INFO  [order-svc] order created orderId=ORD-5188 status=NEW
+2026-12-20T14:16:18.000Z INFO  [order-svc] order created orderId=ORD-5189 status=NEW
+2026-12-20T14:16:20.000Z INFO  [order-svc] order created orderId=ORD-5190 status=NEW
+2026-12-20T14:16:22.000Z INFO  [order-svc] order created orderId=ORD-5191 status=NEW
+2026-12-20T14:16:24.000Z INFO  [order-svc] order created orderId=ORD-5192 status=NEW
+2026-12-20T14:16:26.000Z INFO  [order-svc] order created orderId=ORD-5193 status=NEW
+2026-12-20T14:16:28.000Z INFO  [order-svc] order created orderId=ORD-5194 status=NEW
+2026-12-20T14:16:30.000Z INFO  [order-svc] order created orderId=ORD-5195 status=NEW
+2026-12-20T14:16:32.000Z INFO  [order-svc] order created orderId=ORD-5196 status=NEW
+2026-12-20T14:16:34.000Z INFO  [order-svc] order created orderId=ORD-5197 status=NEW
+2026-12-20T14:16:36.000Z INFO  [inventory-svc] reserve ok stockId=S48
+2026-12-20T14:16:38.000Z INFO  [order-svc] order created orderId=ORD-5199 status=NEW

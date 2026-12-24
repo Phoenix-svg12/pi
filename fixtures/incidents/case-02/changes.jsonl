@@ -1,0 +1,2 @@
+{"commit":"b7c8d9e","service":"inventory-svc","ts":"2026-12-20T14:11:30.000Z","author":"ci","summary":"perf: change inventory reserve lock from row to table-level pessimistic lock"}
+{"commit":"c3d4e5f","service":"order-svc","ts":"2026-12-20T14:10:30.000Z","author":"ci","summary":"chore: bump logging library patch version (unrelated)"}
