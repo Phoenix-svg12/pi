@@ -14,6 +14,7 @@ import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 
+from .api_report import router as report_router
 from .config import ConfigError, ServiceConfig, config_port, load_config
 from .db import Database
 from .diag import router as diag_router
@@ -75,6 +76,7 @@ def create_app(config: ServiceConfig | str | Path) -> FastAPI:
         return {"status": "ok", "schemaVersion": 1}
 
     app.include_router(diag_router)
+    app.include_router(report_router)
     return app
 
 

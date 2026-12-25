@@ -39,7 +39,19 @@ def write_runtime_config(
     db_path: Path,
     token: str,
     port: int,
+    feature_overrides: dict[str, bool] | None = None,
 ) -> None:
+    features = {
+        "P1_ENABLED": True,
+        "P2_ENABLED": True,
+        "P7_ENABLED": True,
+        "P8_TASK_STATE_ENABLED": True,
+        "P8_COMPLETION_GATE_ENABLED": True,
+        "P3_RETRY_ENABLED": True,
+        "P3_CIRCUIT_BREAKER_ENABLED": True,
+    }
+    if feature_overrides:
+        features.update(feature_overrides)
     config = {
         "schemaVersion": 1,
         "runId": "run-test",
@@ -63,15 +75,7 @@ def write_runtime_config(
             "policyAuditPath": str((db_path.parent / "policy-audit.jsonl").resolve()),
         },
         "tasks": {"dbPath": str((db_path.parent / "tasks.db").resolve())},
-        "features": {
-            "P1_ENABLED": True,
-            "P2_ENABLED": True,
-            "P7_ENABLED": True,
-            "P8_TASK_STATE_ENABLED": True,
-            "P8_COMPLETION_GATE_ENABLED": True,
-            "P3_RETRY_ENABLED": True,
-            "P3_CIRCUIT_BREAKER_ENABLED": True,
-        },
+        "features": features,
         "shell": {"dialect": "git-bash", "verified": True},
     }
     path.write_text(json.dumps(config, indent=2), encoding="utf-8")
@@ -165,6 +169,7 @@ class ServiceLauncher:
         root: Path | None = None,
         token: str = "case-token-test",
         db_path: Path | None = None,
+        feature_overrides: dict[str, bool] | None = None,
     ) -> ServiceProcess:
         self.counter += 1
         base = self.tmp_path / f"svc-{self.counter}"
@@ -186,6 +191,7 @@ class ServiceLauncher:
             db_path=db_file,
             token=token,
             port=port,
+            feature_overrides=feature_overrides,
         )
         log_file = log_path.open("wb")
         proc = subprocess.Popen(

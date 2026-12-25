@@ -295,7 +295,10 @@ describe("log_search pagination", () => {
 		expect(result.details.evidenceRefs[0].snippetHash).toBe(sha256(longLine));
 		const contentLine = result.text.split("\n")[1];
 		expect(contentLine.startsWith("L1: ERROR ")).toBe(true);
-		expect(Array.from(contentLine.slice(4)).length).toBeLessThanOrEqual(120);
+		const hashSuffix = ` [sha256=${sha256(longLine)}]`;
+		expect(contentLine.endsWith(hashSuffix)).toBe(true);
+		const shownText = contentLine.slice(4, contentLine.length - hashSuffix.length);
+		expect(Array.from(shownText).length).toBeLessThanOrEqual(120);
 	});
 });
 

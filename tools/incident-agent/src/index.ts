@@ -1,4 +1,4 @@
-/** Pi extension entry point for P1 policy, P3b diagnostic tools, P7 context engineering, and terminal trace export. */
+/** Pi extension entry point for P1 policy, P2 report capture, P3b diagnostic tools, P7 context engineering, and terminal trace export. */
 
 import type {
 	ExtensionAPI,
@@ -20,6 +20,7 @@ import { truncateToolResult } from "./context/truncate.ts";
 import { buildArgsSummary, createAuditWriter, type AuditWriter } from "./policy/audit.ts";
 import { requestL3Approval } from "./policy/approval.ts";
 import { classifyToolCall, createToolClassificationContext, type ToolClassificationContext } from "./policy/builtin.ts";
+import { createReportVerifier } from "./report/capture.ts";
 import { createDiagnosticClient, type DiagnosticClient } from "./service/client.ts";
 import { registerDiagnosticTools } from "./tools/diagnostic.ts";
 import { setMarker } from "./trace/markers.ts";
@@ -103,6 +104,9 @@ function blockWithMarker(
 
 export default function incidentAgentExtension(pi: ExtensionAPI): void {
 	let state: ExtensionState = { kind: "unloaded" };
+	const reportVerifier = createReportVerifier({
+		getRuntime: () => (state.kind === "ready" ? { config: state.runtime.config } : undefined),
+	});
 
 	pi.registerFlag(CONFIG_FLAG, {
 		description: "Absolute path to the per-run incident runtime config JSON",
@@ -136,6 +140,8 @@ export default function incidentAgentExtension(pi: ExtensionAPI): void {
 		if (injection === undefined) return;
 		return { messages: injection.messages };
 	});
+
+	pi.on("message_end", async (event) => reportVerifier.handleMessageEnd(event));
 
 	pi.on("tool_result", (event) => {
 		if (state.kind !== "ready") return;

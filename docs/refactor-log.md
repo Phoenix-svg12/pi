@@ -466,3 +466,123 @@ pi.on("context", (event) => {
 ### 6. 后续修正
 
 （暂无）
+
+## P2 — 证据校验与报告标签改写（P2-1 + P2-2）
+
+日期：2026-12-24
+分支：`feat/incident-triage`
+范围：`tools/diag_service/`（P2-1）与 `tools/incident-agent/`（P2-2）合并为一次交付。未修改 `docs/contracts.md`（未新增/修改契约字段或 `schemaVersion`）；未实现离线 scorer 独立实现与 P8 任务门禁（分别属 P4/P8）。
+目标：实现纯函数三层证据校验（来源白名单/根路径、locator 行与 metric/change 元数据、规范化行 SHA-256）、`verifiedExcerpt` 再生、按 `P2_ENABLED` 改写 `confirmed`/`speculative`/`unchecked`，并在真实 pi 最终 `message_end` 上替换为唯一 JSON 报告块。
+
+### 1. 改了什么
+
+- P2-1 Python 纯校验与端点：
+  - `tools/diag_service/app/evidence.py`（新增）
+    - `ALLOWED_CASE_SOURCES = {"app.log","metrics.jsonl","changes.jsonl"}` 与 `KIND_TO_SOURCE` 强匹配（`metric→metrics.jsonl`、`change→changes.jsonl`、`log→app.log`），任何 `..`/绝对路径/子目录/反斜杠归一后非白名单、符号链接逃逸、缺失文件都使 `sourceAllowed=false`；内部只用 `resolve_source(...).physical` 读取，不把物理路径写入响应或日志。
+    - `make_verified_excerpt(line)` 严格 ≤240 个 Unicode 码点（超长取 `line[:239] + "…"`），不改动 `source.py` 的 `make_excerpt`，避免破坏 P3a 既有断言。
+    - `verify_evidence(ref, allowed_root_or_provider, *, source_provider=..., source_cache=..., index=0)`：返回契约 `VerificationContext` 的 ref 结构 `{index, verified, locationExists, hashMatches, sourceAllowed, verifiedExcerpt}`；`metric` 校验 JSON dict 的 `metric`/`labels`（dict 严格相等，多/少 key 都不通过）/`ts`，`change` 校验 `commit`；第三层用 `hmac.compare_digest` 比较 `snippet_hash(line)` 与 `snippetHash`；`verified` 恒等于三层与。
+    - `SourceCache` / `create_source_cache(allowed_root)` 提供单次请求内的行缓存（请求结束释放，不跨请求复用）；`source_provider` 可传 `Callable[[str], Sequence[str] | None]` 供 P8/单测使用。
+    - `has_verifiable_evidence(candidate_or_refs, allowed_root_or_provider, ...)`：非空 evidenceRefs 且每条 `verified=true` 才为 true，不读取任何 feature flag；同时导出契约词汇别名 `verifyEvidence` / `hasVerifiableEvidence` / `rewriteReport`。
+    - `rewrite_report(report, *, enabled, allowed_root=..., source_provider=..., verification_available=True, source_cache=...)`：深拷贝并清洗每个 ref（只保留契约字段，剥掉模型自带 `verifiedExcerpt` 与非契约字段）；`enabled=true` 且可校验时 `confirmed` 当且仅当 refs 非空且全部通过，否则 `speculative`，仅通过 ref 写真实源行生成的 `verifiedExcerpt`；`enabled=false` 保留合法 `confirmed`/`speculative`，缺失/非法归 `unchecked`，清空所有 `verifiedExcerpt`，但仍真实计算并返回 `VerificationContext`；`verification_available=False` 时全部 `unchecked` 且 verification 全 false/null；原 report 不被修改。
+  - `tools/diag_service/app/models.py`：新增 `ReportVerifyRequest`，`caseToken`/`runId` 为 `StrictStr(min_length=1)`，`report` 为 `dict[str, Any]`，`extra="forbid"`。
+  - `tools/diag_service/app/api_report.py`（新增）：`POST /report/verify`，`APIRouter(route_class=AuthFirstRoute)`；校验 report 业务形状（`schemaVersion=1`、非空 `caseId`、`candidates` 1..5、每项 dict、`module`/`causeCode` 非空 str、`summary` 若存在为 str、`evidenceRefs` 必须为 list），非法统一 `ApiError(400,4001,"invalid report")`；ref 内部字段畸形不抛 500，而是作为 `verified=false` 的 ref 返回；成功返回 `{schemaVersion:1, report, verification}`。该端点只读，不写 SQLite。
+  - `tools/diag_service/app/main.py`：`app.include_router(report_router)`。
+  - `tools/diag_service/tests/test_evidence.py`（新增 30 用例）与 `test_report_verify.py`（新增 12 用例）；`tests/conftest.py` 的 `write_runtime_config`/`ServiceLauncher.start` 增加可选 `feature_overrides` 以启动 `P2_ENABLED=false` 服务（原有测试不受影响）。
+- P2-2 TS 最终报告捕获与改写：
+  - `tools/incident-agent/src/report/capture.ts`（新增）
+    - `extractReportFromAssistantText(text)`：仅识别大小写敏感的 `json` 围栏块；0 个/多个/JSON 失败/非报告形状分别返回 `none`/`multiple`/`invalid_json`/`not_report`；恰好 1 个且对象含非空 `candidates` 数组时返回 `{kind:"ok", report, rawBlock}`。
+    - `normalizeReportLocally(report, enabled)`：纯 TS、深拷贝并剥掉所有 ref 的 `verifiedExcerpt`；`enabled=false` 保留合法 `confirmed`/`speculative`、缺失/非法归 `unchecked`；`enabled=true`（服务失败降级）全部 `unchecked` 且无 `verifiedExcerpt`。
+    - `createReportVerifier({getRuntime, fetchFn?, writeLog?})`：`message_end` 只处理 `role="assistant"` 且不含 `toolCall` 块的消息；拼接 text 块后提取报告；使用 `Set<string>`（SHA-256 文本指纹）防止同内容重复处理（不依赖会受原地替换影响的 WeakSet）；`P2_ENABLED=false` 完全不发 HTTP，仅本地规范化，有变化才替换为干净单 ```json 块；`P2_ENABLED=true` 独立 POST `${baseUrl}/report/verify`（不复用 P3b 重试/熔断客户端，不重试），请求体逐字段构造 `{caseToken, runId, report}`；2xx 且含 `report`/`verification` 对象时用服务端 report，并按 verification ref 再防御性核对 `verifiedExcerpt`；非 2xx/网络错误/超时/非法 JSON/契约不符均降级为全部 `unchecked`、无 `verifiedExcerpt`；替换时只保留一个 text 块放在首个 text 块位置，保留 `thinking` 等非 text 块与 `role="assistant"`；日志只写 stderr，事件 `report_skipped`/`report_local_normalized`/`report_verified`/`report_verify_fallback`，绝不输出 report 全文或 `caseToken`。
+  - `tools/incident-agent/src/index.ts`：创建 `reportVerifier` 并注册 `message_end` 处理器，运行时通过 `getRuntime` 取当前 ready config。
+  - `tools/incident-agent/src/context/log-search.ts`：模型可见 content 的每行命中追加 `[sha256=<64位小写hex>]`（`details.evidenceRefs` 原有完整 hash 不变），使模型能从模型可见工具输出直接抄到精确 `snippetHash`。
+  - `tools/incident-agent/test/report-capture.test.ts`（新增 14 用例）、`test/context-log-search.test.ts`（更新长行截断断言：只对 `[sha256=...]` 之前的文本部分计算 ≤120 code points，并断言完整 hash 后缀）。
+  - `tools/incident-agent/scripts/run-p2-smoke.mjs`（新增）：真实全局 pi 非交互 `--mode json` 跑 case-01（P1/P2/P7 开、P8 完成门禁关），临时目录隔离案例、独立随机端口启动/停止诊断服务、winreg 读取 Key 仅注入子进程环境；校验 stdout 逐行 JSON、最终消息恰好一个干净 ```json 块且与 `/report/verify` 响应一致（固定点）、`verifiedExcerpt` 与源行一致、stderr `incident-p2 report_verified`、trace 15 字段/seq、密钥不落盘；并对运行中服务直接 POST 有效/篡改 hash/不存在行/错误 token 报告，结果写入 `artifacts/raw/p2/summary.json` 与 `attempt-1.*`。
+
+关键片段（`app/evidence.py` 的三层校验与改写核心，节选）：
+
+```python
+result["locationExists"] = _metadata_matches(kind, locator, line)
+provided_hash = ref.get("snippetHash")
+if isinstance(provided_hash, str):
+    expected_hash = snippet_hash(line)
+    result["hashMatches"] = hmac.compare_digest(
+        expected_hash.encode("utf-8"), provided_hash.encode("utf-8")
+    )
+result["verified"] = bool(
+    result["sourceAllowed"] and result["locationExists"] and result["hashMatches"]
+)
+if result["verified"]:
+    result["verifiedExcerpt"] = make_verified_excerpt(line)
+```
+
+```ts
+if (!config.features.P2_ENABLED) {
+    const local = normalizeReportLocal(report, false);
+    if (!local.changed) return undefined;
+    const blockText = formatReportBlock(local.report);
+    seenTextFingerprints.add(sha256(blockText));
+    log({ event: "report_local_normalized", p2Enabled: false });
+    return replaceAssistantText(event.message, blockText);
+}
+const outcome = await callReportVerify(config, report, fetchFn);
+if (outcome.kind === "ok") { /* sanitize + report_verified + 单 json 块替换 */ }
+const fallback = normalizeReportLocal(report, true).report; // 全 unchecked，无 verifiedExcerpt
+```
+
+### 2. 为什么
+
+原问题：报告中的 `confidence="confirmed"` 原先只是模型自述，无法区分真实引用与编造行号/hash；模型还可能伪造 `verifiedExcerpt` 诱导人工审阅。P2 必须把“行存在、内容匹配、来源合法”变成可复算的纯函数结果，并只让通过三层校验的证据获得 `confirmed` 与由真实源行再生的展示引文；同时不能因为校验服务不可用或 P2 关闭而虚报 `confirmed`。
+
+方案与取舍：
+- 校验放在 Python 服务（与 P3a 共用 `allowed_root`/`resolve_source`/`iter_normalized_lines`/`snippet_hash`），纯函数不读取 `P2_ENABLED`；端点只把开关作为显式参数传入。这样 P8 门禁与 P4 离线评分可以复用/独立实现同一语义，而不依赖运行期开关。
+- `source` 必须与 `kind` 一一对应且精确白名单匹配，避免拿 `app.log` 普通行冒充 metric/change 证据；`labels` 用严格 dict 相等，避免多/少 key 被误判通过。
+- `verifiedExcerpt` 由验证器从真实源行重新生成并限制 240 码点，模型自带的 `verifiedExcerpt` 在清洗阶段无条件剥掉；展示引文不采用模型 `excerpt`，防止“假引文配真哈希”。
+- `P2_ENABLED=false` 时端点仍真实计算 `VerificationContext`（只不改写标签与不输出 `verifiedExcerpt`），保证 P8/审查获得一致的 `mainRootCauseVerified`；扩展端跳过 HTTP 仅本地规范化，避免 P2 关闭时仍依赖服务。
+- 扩展端发送报告使用独立 `fetch + AbortController` 单次超时（不复用 P3b 重试/熔断器），服务不可用时直接全量 `unchecked`；不重试避免在最终消息上叠加延迟，且超时/失败不会伪装为 confirmed。`log_search` content 追加完整 hash 是因为 `details` 不进入模型上下文，否则真实模型只能猜测 64 位哈希。
+
+替代方案与代价：
+- 让模型自己计算 SHA-256：模型不可靠且易多轮失败；改为 `log_search` content 直接展示 hash，代价是每行多约 73 字节，在 P7 8KB 预算下可见文字更少。
+- 把校验放在 TS 端读取源文件：可省一次 HTTP，但会重复实现路径/行规范化/hash 规则且无法与 P8/P4 Python 侧共享，故不采用。
+- 校验失败时反馈给 Agent 重新取证：能提升 confirmed 率，但属于非目标（P2 只负责降级标签）；本次不做，记为遗留。
+- `normalizeReportLocally` 仅本地规范化而不做源行校验：保证 P2 关闭/降级时不虚报 confirmed；真正校验只在服务端完成，扩展端只消费服务端结果并在无法确认时降级。
+
+开关与回滚（`P2_ENABLED=false`）：
+- 扩展端：不发起任何 `/report/verify` HTTP 请求；用 `normalizeReportLocally(report,false)` 保留合法 `confirmed`/`speculative`、把缺失/非法归 `unchecked`、剥掉所有 `verifiedExcerpt`，有变化才替换为干净 JSON 块；无变化保持原消息。
+- 服务端：`/report/verify` 仍返回真实计算的 `VerificationContext`，但 report 中所有 ref 不带 `verifiedExcerpt`，合法 `confidence` 原样保留、非法归 `unchecked`。
+- 纯函数 `verify_evidence` / `has_verifiable_evidence` 行为不随开关变化，P8 可直接调用；回滚只需在运行配置改 `features.P2_ENABLED=false`，无需改代码或重启服务。
+- 牺牲：P2 关闭时 `/report/verify` 仍有三次校验读取开销（保持 VerificationContext 真实）；扩展端 `P2_ENABLED=false` 且模型报告标签合法无伪造 excerpt 时不会改写消息（包括代码块外散文），由任务层提示约束模型输出唯一 JSON 块。
+
+### 3. 过程中遇到的问题
+
+1. **`log_search` 的模型可见内容缺少可直接抄写的 `snippetHash`**：原 content 只有 `L<line>: <text>`，完整 hash 仅在 `details.evidenceRefs`（不进入模型上下文，P7 索引也只展示 12 位前缀）。真实模型无法可靠计算 64 位 SHA-256；若直接按 P7 提示让模型自己算，通常导致 `hashMatches=false`、真实证据也被降级 `speculative`。处理：在 `log-search.ts` content 每行末尾追加 `[sha256=<完整64hex>]`，同步收紧 `context-log-search.test.ts` 长行断言为“正文部分 ≤120 code points 且后缀 hash 精确”；并在 smoke prompt 明确告知从该后缀复制。取舍/遗留：content 字节增加，但使 P2 真实闭环成立。
+2. **真实 smoke 反复暴露了模型漏写 change locator.line**：开发期首轮与最终运行的首轮 artifact 都出现同一问题——模型在 `changes.jsonl` 的 `evidenceRef` 中只写了 `commit`、漏掉 `line`；P2 正确判 `locationExists=false`，把候选从 `confirmed` 降级为 `speculative` 且 `mainRootCauseVerified=false`（这是真实的成功拦截案例，保留在 `artifacts/raw/p2/attempt-1.*`）。第二轮使用明确提示词（给出首行命中与精确 hash）后通过（`attempt-2.*`：log line 92 通过、`confidence=confirmed`）。未为通过而放宽校验；后续如需让模型稳定写全 locator，可在任务层提示/工具返回模板中更明确强调 change locator 必须有 `line`。
+3. **开关优先级与测试夹具问题**：早期实现中 `rewrite_report(enabled=False)` 若未传 `allowed_root` 会落入“校验不可用→全部 unchecked”，不符合“P2 关闭不改写标签”；调整为先判断 `not enabled` 保留合法标签（verification 可独立计算/不可用时全 false），并补了无 source 的 P2-off 用例。另新测试初版因夹具用 `99999` 行去读真实文件抛 `IndexError`、以及 kind/source mismatch 用例构造反了（实际 source 与 kind 一致），属于测试夹具错误而非实现缺陷；修正后 Python 全量 68 通过、TS 全量 134 通过。最终真实 smoke attempt-1 复现上述 change locator 漏写降级、attempt-2 通过，无其他阻塞问题。
+
+### 4. 验证结果
+
+- **Python 诊断服务全量测试**：
+  `.venv/Scripts/python.exe -m pytest tools/diag_service/tests -q` → 退出码 `0`，`68 passed in 46.99s`（含 P3a 原有测试与 P2 新增：`test_evidence.py` 30、`test_report_verify.py` 12；覆盖三层校验各失败类型、metric/change 元数据严格匹配、`verifiedExcerpt` 240 码点与 CRLF 归一、伪造 `verifiedExcerpt` 被真实源行替换、P2 on/off/不可用路径、P8 纯函数在 `P2_ENABLED=false` config 下仍能独立判 `has_verifiable_evidence=True`、`/report/verify` 200 契约/401+4003/400+4001/extra forbid/错 token 优先/畸形 ref 不 500/只读不写库/日志不含源内容）。完整输出：`artifacts/raw/p2/pytest.log`。
+- **扩展 vitest 全量（含 P1/P3b/P7 回归）**：
+  `node node_modules/vitest/dist/cli.js --run --config tools/incident-agent/vitest.config.ts` → 退出码 `0`，`Test Files 15 passed (15)`，`Tests 134 passed (134)`（基线 120 + P2 新增 14：`report-capture.test.ts` 14；`context-log-search.test.ts` 更新后 11 项仍通过）。完整输出：`artifacts/raw/p2/vitest.log`。
+- **扩展类型检查**：`node node_modules/typescript/bin/tsc --noEmit -p tools/incident-agent/tsconfig.json` → 退出码 `0`（0 字节输出），日志 `artifacts/raw/p2/tsc.log`。
+- **根仓库检查**：`npm run check` → 退出码 `0`（install lock / entry graphs / pinned deps / p4 biome / biome / p4 mutation paths / tsc coding-agent examples / browser smoke / tsc / model type comparisons / ts imports / runtime deps / p4 tsc / p4 machine paths 全通过；biome 输出 `Checked 0 files` 因 `biome.json` 范围不含 `tools/`，对 `tools/incident-agent` 以独立 `tsc` 覆盖）。完整输出：`artifacts/raw/p2/npm-check.log`。
+- **真实全局 pi smoke（`node tools/incident-agent/scripts/run-p2-smoke.mjs`）**：
+  - 退出码 `0`，`checks` 全 true、`failures=[]`；最终 `attemptCount=2`、`chosenAttempt=2`、`latencyMs=2575`、`exitStatus=0`，服务 PID/端口独立启动并在退出后清理（`stopped=true`）。
+  - Run A（case-01，P1/P2/P7 开、P8 完成门禁关）：attempt 1 模型给出的 change ref 漏写 `locator.line`，P2 将其降级为 `speculative`、`mainRootCauseVerified=false`（`failures=[primaryConfirmed, primaryVerifiedExcerptsMatchSource, stderrReportVerified]`，但 stdout 报告与 `/report/verify` 响应仍 `isDeepStrictEqual`）；attempt 2 通过明确提示词后 stdout 逐行合法 JSONL、最终 assistant 消息为唯一干净 ```json 块且与 `/report/verify` 响应 `isDeepStrictEqual`（固定点检查通过）；`top1.module=payment-svc`、`top1.causeCode=POOL_EXHAUSTED`、`confidence=confirmed`、1 条 evidenceRef（`app.log` line 92）的 `verifiedExcerpt` 与真实源行一致；stderr 有 `{"source":"incident-p2","event":"report_verified","mainRootCauseVerified":true,"confirmedCount":1}`；trace 记录 1 条且 15 字段完整、`seq=1`；无伪造/假引文。
+  - 直接服务级校验（脚本内对运行中服务 POST `/report/verify`）：有效报告（含正确 log+change ref 与伪造 `verifiedExcerpt:"假的引文"`、伪 change quote）→ `200`、candidate0 `confirmed`、candidate1 空证据 `speculative`、`verifiedExcerpt` 均为真实源行且无假引文、`mainRootCauseVerified=true`；篡改 hash 报告 → `200`、`speculative`、无 `verifiedExcerpt`、`mainRootCauseVerified=false`、`hashMatches=false`；不存在行 99999 报告 → `200`、`speculative`、无 `verifiedExcerpt`、`mainRootCauseVerified=false`；错误 `caseToken` → `401` + 错误码 `4003`。
+  - 密钥与布局：`caseToken` 与 `DEEPSEEK_API_KEY` 未出现在 stdout/stderr/trace/audit/service log 及所有生成的 smoke 产物（`artifactsSecretFree=true`）；产物目录 `artifacts/raw/p2/` 含 `summary.json`、`smoke-run.log`、`attempt-1.*` 与 `attempt-2.*`（`.stdout.jsonl`、`.stderr.log`、`.raw-trace.jsonl`、`.policy-audit.jsonl`、`.service.log`、`.direct-verify.json`、`.summary.json`），以及测试日志 `pytest.log`、`vitest.log`、`tsc.log`、`npm-check.log`。
+- **未做对比**：未做多次重复的统计对比（P4 范围）；未做真实模型失败注入的统计；未验证交互 TUI。
+
+### 5. 遗留与下一步
+
+- **离线 scorer 与 P8 门禁**：本任务只实现运行时纯函数与 `/report/verify`；P4 独立 scorer（不得 import `app.evidence`）与 P8 `submitForReview`/`canCompleteTask` 复用尚未实现，已提供不读开关的 `verify_evidence` / `has_verifiable_evidence` 和契约 `VerificationContext`；P8 直接调用即可。
+- **不反馈校验失败给 Agent**：按非目标不做“校验失败→重新取证”回路；错误仍需人审或后续任务处理。三层校验只证明来源/位置/内容匹配，不能证明语义支持结论，对外表述保持“降低伪造出处比例/错误确认率”。
+- **模型 `excerpt` 保留**：报告仍保留模型原 `excerpt` 字段（契约字段），展示与审阅应以 `verifiedExcerpt` 为准；若后续要求连 `excerpt` 也替换为真实源行，需要改契约字段语义并升 `schemaVersion`，本次未动。
+- **`log_search` content 体积增加**：每行追加 64 位 hash 约多 73 字节；P7 8KB/60 行预算下命中正文可见更少，必要时可用 `limit` 控制分页/窗口，或后续在 P7 截断策略中把 hash 排除在字节预算外（需评估预算口径）。
+- **P2 关闭时的消息改写边界**：扩展端只在本地规范化发生实际变化时替换消息；若模型输出合法标签、无伪造 excerpt 且带代码块外散文，P2 off 不改写消息（保持“不改写标签/无变化返回 undefined”口径）；P4 基线评分需按契约提取唯一 json 块或依赖任务层提示。
+- **真实 smoke 为单次非交互**：未做交互 TUI，未做多模型/多次重复；最终 smoke 的 attempt 1 因模型漏写 change `locator.line` 被 P2 降级为 `speculative`（见 §3 问题 2），attempt 2 通过，两个样本均保留在 `artifacts/raw/p2/`，未把降级样本作为失败隐藏。
+- **手动/交互**：无 TUI 交互改动；最终消息替换在真实 pi 1.11.0 `--mode json` 已实测生效（stdout 最终消息与服务响应一致）。
+
+### 6. 后续修正
+
+（暂无）

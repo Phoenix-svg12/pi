@@ -263,7 +263,13 @@ export function registerLogSearchTool(pi: ExtensionAPI, options: LogSearchOption
 			};
 			const range = page.length === 0 ? "0" : `${offset + 1}-${offset + page.length}`;
 			const header = `Found ${totalHits} hits (showing ${range}, offset=${offset}, limit=${limit}, nextOffset=${nextOffset === null ? "null" : nextOffset}, truncated=${truncated}):`;
-			const contentLines = [header, ...page.map((hit) => `L${hit.line}: ${truncateChars(hit.text, MAX_CONTENT_TEXT_CHARS)}`)];
+			const contentLines = [
+				header,
+				...page.map(
+					(hit, index) =>
+						`L${hit.line}: ${truncateChars(hit.text, MAX_CONTENT_TEXT_CHARS)} [sha256=${evidenceRefs[index].snippetHash}]`,
+				),
+			];
 			return {
 				content: [{ type: "text", text: contentLines.join("\n") }],
 				details,
