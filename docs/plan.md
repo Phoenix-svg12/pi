@@ -75,7 +75,7 @@ No upstream `packages/*` source files are modified. All new files are additive.
 - `src/policy/paths.ts` — root resolution, realpath containment, sensitive-file blacklist
 - `src/policy/builtin.ts` — L1/L3/L4 classification for built-in and declared custom tools
 - `src/policy/shell.ts` — Git Bash tokenizer/parser, L2 whitelist, redirection/command-substitution checks, fail-closed
-- `src/policy/approval.ts` — exact per-call confirmation in `ctx.mode === "interactive"`; non-interactive block
+- `src/policy/approval.ts` — exact per-call confirmation in `ctx.mode === "tui"`（兼容 `"interactive"`）; non-interactive block
 - `src/policy/audit.ts` — redacted policy audit JSONL writer
 - `src/service/client.ts` — diagnostic HTTP client, per-attempt timeout merge, retry matrix, circuit breaker
 - `src/tools/diagnostic.ts` — `log_parse` and `log_anomaly` registrations, two-layer schema separation
@@ -175,7 +175,7 @@ Detailed operand rules and exact allowed commands are frozen in `contracts.md` �
 
 - **L1**: `read`, `grep`, `find`, `ls`, `log_search`. Every path operand must resolve with realpath inside `allowedReadRoot`; sensitive-file blacklist applies; writes are never allowed.
 - **L2**: controlled diagnostic tools `log_parse`/`log_anomaly` (service enforces root; no host mutation), and bash read-only whitelist in Git Bash: `cat`, `head`, `tail`, `wc`, `cut` (no write flags), strict `sed -n '<N>,<M>p' <single relative path>`, read-only `jq` with `--rawfile`/`--slurpfile`/`--argfile`/`env` rejected. All file operands inside `allowedReadRoot`; audit logged. `awk` is L4.
-- **L3**: built-in `write`/`edit` only, only ordinary file targets inside `allowedWriteScratchRoot`. Requires per-call confirmation and only in `ctx.mode === "interactive"`; same arguments twice ask twice; confirmation binds `toolCallId` and exact validated args. Non-interactive (`print`/`json`/`rpc`) blocks immediately.
+- **L3**: built-in `write`/`edit` only, only ordinary file targets inside `allowedWriteScratchRoot`. Requires per-call confirmation and only in `ctx.mode === "tui"`（兼容 `"interactive"`）; same arguments twice ask twice; confirmation binds `toolCallId` and exact validated args. Non-interactive (`print`/`json`/`rpc`) blocks immediately.
 - **L4**: fail-closed and no confirmation: `powershell` (always), all shell redirections except literal `2>&1`/`2>/dev/null`, `tee`, `env`/`printenv`/`set`, `/proc/*/environ`, out-of-root reads/writes, sensitive files, unknown tools/MCP without declared side effect, `awk`, `find -delete`/`-exec`, `git clean -fd`, `| sh`, `| xargs rm`, command substitution/backticks with disallowed commands, any unparseable syntax, and any bash call when preflight did not verify Git Bash (`shell.verified=false` or `shell.dialect != "git-bash"`).
 - **Parser boundary**: command splitting applies to `;`, `&&`, `||`, pipes, subshells, command substitution and backticks. All subcommands and all operands must be classified; if any subcommand is unknown or parsing is uncertain, the whole command is L4.
 - **Reason and blocking contract**: `tool_call` returns `{ block: true, reason }`; no bare exceptions. P1/circuit block markers are held in per-`runId` memory maps only; trace writing happens once on `tool_execution_end`.

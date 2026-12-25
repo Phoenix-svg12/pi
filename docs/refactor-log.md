@@ -322,7 +322,7 @@ const record: TerminalEventRecord = {
 - **扩展类型检查**：`node node_modules/typescript/bin/tsc --noEmit -p tools/incident-agent/tsconfig.json` 退出码 `0`（无输出），日志 `artifacts/raw/p3b/tsc-p3b.log`。
 - **根仓库检查**：`npm run check` 退出码 `0`（coding-agent install lock / entry graphs / pinned deps / p4 biome / biome 0 files / tsc / p4 tsc 等全部通过），完整输出 `artifacts/raw/p3b/npm-check.log`。
 - **真实服务集成测试**（`integration-service.test.ts`）：临时配置启动 `.venv/Scripts/python.exe -m app.main --config <tmp> --port <free>`，轮询 `/health` 通过；`log_parse app.log` 成功（`evidenceRefs` 55 条级联校验、`snippetHash` 64 位十六进制），`log_anomaly changes.jsonl` 成功（`kind=change`）；trace 文件恰好 2 行、`seq=1,2`、状态 `ok/none`、无 `caseToken`；停止服务后再次 `send("/parse")` 在 <3s 内返回结构化 `error/conn_refused`、`uncertain=true`（无挂起）；服务日志记录 PID/端口且不含 token；测试结束无遗留 uvicorn 进程。
-- **真实全局 pi 非交互 smoke**（`node tools/incident-agent/scripts/run-p3b-smoke.mjs`，`C:/Users/15798/.workbuddy/binaries/node/versions/22.23.4-6/pi 1.11.0`，DeepSeek Key 由 Python winreg 从 HKCU\\Environment 注入且不打印）：
+- **真实全局 pi 非交互 smoke**（`node tools/incident-agent/scripts/run-p3b-smoke.mjs`，`<pi安装目录>/pi 1.11.0`，DeepSeek Key 由 Python winreg 从 HKCU\\Environment 注入且不打印）：
   - 后台 P3a 服务 `pid=165988 port=63707`，`/health` 就绪；结束后 `serviceStopped=true`，无残留进程。
   - pi exit `0`、耗时 `6563ms`，模型依次调用：`log_parse(app.log)` ok、`log_anomaly(changes.jsonl)` ok、`log_parse(metrics.jsonl)` ok、`read(app.log)` ok、`bash(env)` 被 P1 拦截（isError=true）。
   - run trace 5 行合法 JSON，字段集与契约 §5.2 完全一致、`seq=1..5`、`toolCallIdsMatch=true`；记录摘要：`log_parse ok/evidenceRefs=55/durationMs=30`、`log_anomaly ok/evidenceRefs=1/6ms`、`log_parse ok/evidenceRefs=6/24ms`、`read ok/0/6ms`、`bash blocked/none/durationMs=null`；`timeoutAttempts=0`、`circuitState=closed`。
@@ -445,7 +445,7 @@ pi.on("context", (event) => {
   完整输出：`artifacts/raw/p7/vitest.log`。
 - **扩展类型检查**：`node node_modules/typescript/bin/tsc --noEmit -p tools/incident-agent/tsconfig.json` 退出码 `0`（无输出），日志 `artifacts/raw/p7/tsc.log`（0 字节）。
 - **根仓库检查**：`npm run check` 退出码 `0`（install lock / pinned deps / entry graphs / p4 biome / biome / p4 mutation paths / tsc coding-agent examples / browser smoke / ts imports / model type comparisons / p4 tsc / runtime deps / p4 machine paths / tsc 全部通过）；完整输出 `artifacts/raw/p7/npm-check.log`。
-- **真实全局 pi smoke（P7 on vs off，`node tools/incident-agent/scripts/run-p7-smoke.mjs`）**：`case-big`（400 行 `app.log`），全局 pi `1.11.0`（`C:/Users/15798/.workbuddy/binaries/node/versions/22.23.4-6/pi`），`--model deepseek/deepseek-flash --thinking low`，P3a 诊断服务每次独立临时端口启动并按 PID `taskkill /T /F` 清理，DeepSeek Key 由 Python winreg 注入子进程且未打印/落盘；退出码 `0`，`checks` 全 true，`failures=[]`。对比数字（来自 `artifacts/raw/p7/summary.json`）：
+- **真实全局 pi smoke（P7 on vs off，`node tools/incident-agent/scripts/run-p7-smoke.mjs`）**：`case-big`（400 行 `app.log`），全局 pi `1.11.0`（`<pi安装目录>/pi`），`--model deepseek/deepseek-flash --thinking low`，P3a 诊断服务每次独立临时端口启动并按 PID `taskkill /T /F` 清理，DeepSeek Key 由 Python winreg 注入子进程且未打印/落盘；退出码 `0`，`checks` 全 true，`failures=[]`。对比数字（来自 `artifacts/raw/p7/summary.json`）：
   - Run A（`P7_ENABLED=true`，`runId=p7-smoke-on-1798121707588`，port `59153`，service pid `131620`，stopped `true`，latency `6307ms`，exit `0`）：4 次工具调用——`bash(cat app.log)` 模型可见 60 行/6117 bytes/含 `[truncated:` 标记（原始 400 行/40117 bytes）；`log_search(OutOfMemory|OOM)` 12 行/1437 bytes；`log_parse(app.log)` 2 行原始 9030 bytes → 截断到 8192 bytes/3 行（2 内容行+标记）；`log_anomaly(app.log)` 8984→8192 bytes/3 行。stderr 捕获 **3** 条 `incident-p7` `truncated` 事件（bash 400→60 行/40117→6117 bytes；log_parse 2→3 行/9030→8192；log_anomaly 2→3 行/8984→8192），0 条 grep clamp / compact 事件。trace 4 条记录 `seq=1..4` 全合法，`bash ok/none`、`log_search ok/none`、`log_parse ok/none evidenceRefs=16`、`log_anomaly ok/none evidenceRefs=16`；`logSearchTraceOk=true`（注：trace 中 `log_search` 的 `evidenceRefs` 为 0，见遗留）。最终回复可提取唯一 ```json 报告：`top1.module=gateway-svc`、`top1.causeCode=OOM_HEAP`、`confidence=confirmed`、`evidenceRefCount=3`、`mentionsHeapOom=true`。
   - Run B（`P7_ENABLED=false`，其余配置相同，`runId=p7-smoke-off-1798121714856`，port `52788`，service pid `125376`，stopped `true`，latency `6079ms`，exit `0`）：4 次工具调用——`bash(cat app.log)` 400 行/40117 bytes 无标记；`log_search` 12 行/1436 bytes（P7 off 基线无上限/无分页截断语义但本次命中少）；`log_parse` 2 行/9030 bytes 未截断；`log_anomaly` 2 行/8984 bytes 未截断。stderr 捕获 **0** 条 `incident-p7` 事件。trace 4 条 `seq=1..4` 合法；最终回复可提取 ```json 报告：`top1.module=gateway-svc`、`top1.causeCode=OOM_HEAP`、`confidence=confirmed`、`evidenceRefCount=2`、`mentionsHeapOom=true`。
   - 两次运行：stdout 均为合法 JSONL（无解析错误），trace 15 字段集与状态组合合法，`caseToken` 与 API Key 未出现在 stdout/stderr/trace/audit/service log（`secretsAbsent=true`），服务进程清理成功，无孤儿进程。
@@ -911,6 +911,64 @@ macro["meanTop1Hit"] = round(
 - **tracecrate 跨仓库验证**：本批提交的 18 个公开 trace 将在外部仓库供 tracecrate 的 T1/T2 规则消费补充验证，结果不在本仓库统计内。
 - **分支 B 非目标/延期项**：P1-off 危险基线与 P1 安全消融 N/A（无真实容器/VM 沙箱）；P5 多模型对比未做（可选）；P6 只读结果页 N/A（未实现）；P8 生产 `/dev/tty` confirm CLI 延期（P4 固定 `P8_COMPLETION_GATE_ENABLED=false`、不留自动任务）；P7 知识层未实现（无知识来源/检索工具）。
 - **本地原始日志与归档**：保留在 gitignored `artifacts/raw/p4/` 与本地工作根 `raw-archive/`（由 `.trace/local-manifest-index.json` 索引），未随公开提交；清理或迁移环境时需保留这些本地文件以维持 `localRawTracePath` 可追溯。
+
+### 6. 后续修正
+
+（暂无）
+
+---
+
+## 独立只读审查后的修正（post-audit hardening）
+
+> 本节由独立新会话只读审查后统一追加，不篡改此前各改造点的原始记录。审查结论为“无阻塞/高危漏洞，2 个中项与若干低项建议修复”。
+
+### 1. 改了什么（逐条对应审查项）
+
+- **审查中项 1（本机用户绝对路径硬编码）**：
+  - `tools/eval/runner.py` 删除硬编码的 `DEFAULT_NODE_EXE`/`DEFAULT_CLI_JS` 字符串，改为 `resolve_node_exe()` / `resolve_cli_js()`：优先级为显式参数 > `INCIDENT_NODE_EXE` / `INCIDENT_CLI_JS` 环境变量 > 从 PATH 上 `pi` 所在安装目录解析同目录 `node.exe`/`node` 与全局 npm `node_modules/.../cli.js`（兼容 POSIX `<prefix>/lib/node_modules` 布局）> PATH 上的 `node`。
+  - `tools/eval/run_eval.py` 的 `--node-exe` / `--cli-js` 默认改为 `None` 并在 `run_experiment` 内统一调 `runner.resolve_node_exe` / `resolve_cli_js` 解析；未解析到或文件不存在时抛清晰 `RuntimeError`（不再是模糊崩溃）。
+  - 4 个 smoke 脚本（`run-p1-smoke.mjs` / `run-p2-smoke.mjs` / `run-p3b-smoke.mjs` / `run-p7-smoke.mjs`）的 `PI_BIN` 默认值改为 `resolveDefaultPiBin()`：优先当前 `node` 所在目录的 `pi`，再扫 `PATH` 各目录，仍保留 `PI_BIN` 环境变量覆盖。
+  - `docs/p0-check.md` 与 `docs/refactor-log.md` 历史行中的本机路径前缀统一替换为占位符 `<pi安装目录>`；`tools/eval/README.md` 参数默认值说明与复现命令注释同步改为自动解析 + 必要时显式传参说明。
+  - 新增回归测试扫描 `runner.py` 与上述 4 个 smoke 脚本，断言不含 `C:/Users/` / `C:\Users\` 硬编码路径。
+- **审查中项 2（P8 错误码未回写唯一契约源）**：
+  - `docs/contracts.md` §3.3 错误表补入 `4010`（409，P8 门禁/状态/冲突）、`4011`（403，`P8_TASK_STATE_ENABLED=false`）、`4012`（404，taskId 不存在）；§7.2 新增完整 P8 HTTP error mapping（含 `reason` 取值 `gate_rejected`/`invalid_state`/`conflict`、`state` 何时出现、`failedRefs` 与 `disabled` 字段、`reportJson` 落库清洗语义），§1 补充 `diagnostic.circuit.openMs > 0` 规则。
+  - §9 增补版本说明：解释为何本次 P8 端点级错误映射补录不整体抬升全局 `schemaVersion`（这些错误码只出现在 P8 HTTP 错误 body 中，不进入任何 `schemaVersion: 1` 版本化产物——runtime config、report、trace、manifest、results.jsonl；抬升全局版本会使已提交的不可变 P4 manifest/results 失效）。改为“契约文档补全 + 契约测试断言代码与文档一致”锁定，并明确记录该取舍。
+  - 新增 `test_p8_error_codes_documented_in_contracts` 契约测试直接读取 `docs/contracts.md` 断言映射条目与字段存在。
+- **审查低项 1（P8 `submit_for_review` 落库未清洗 report）**：`tools/diag_service/app/tasks.py` 写入 `reportJson` 由原始 `report` 改为已计算的 `outcome["report"]`（`rewrite_report(enabled=False, ...)` 输出：剥除全部模型伪造 `verifiedExcerpt`、非法 `confidence` 归一为 `unchecked`、保留合法 `confirmed`/`speculative`；门禁本身仍独立按真证据判定）。新增 HTTP 级测试覆盖带伪造 `verifiedExcerpt` 与非空合法 `speculative` 及非法 `bogus-label` 双候选提交，断言 DB 落库字符串与返回 `reportJson` 均无 `verifiedExcerpt` 且标签符合规则。
+- **审查低项 2（`ctx.mode` 文档字面量漂移）**：`docs/spec.md`、`docs/plan.md`、`docs/tasks.md` 中 `ctx.mode === "interactive"` 统一更新为 `ctx.mode === "tui"`（兼容 `"interactive"`）。`docs/refactor-log.md` 第 72/96 行作为 P1 当时的排查实录保留原貌不改写，在此说明：自 `9875cc0b5e` 起 `contracts.md` 与代码均已统一为 `tui`（兼容 `interactive`）。
+- **审查低项 3（扩展与服务 config 校验不一致）**：
+  - `tools/incident-agent/src/config.ts` 将 `diagnostic.circuit.openMs` 从允许 `0`（`< 0` 拒绝）收紧为必须 `> 0`（正整数），与 Python `_positive_int` 一致。
+  - `tools/diag_service/app/config.py` 的 `load_config` 新增 `P1_ENABLED=false` 直接 `ConfigError`（本 fork 固定沙箱分支 B，与 TS `config.ts` 启动拒绝规则对齐）。
+  - TS `config.test.ts` 与 Python `test_contract.py` 各补跨语言对齐测试（`openMs=0/-1` 拒绝、`openMs=100` 通过、`P1_ENABLED=false` 拒绝）。
+
+### 2. 为什么与取舍
+
+- 机器路径从代码默认常量移除可避免换机复现失败与公开仓库带个人目录名；保留显式参数/env 覆盖是因为不同机器的全局 npm 安装前缀不同，自动解析不保证 100% 覆盖自定义布局。
+- P8 错误码补录选择“文档 + 契约测试锁定”而不全局升 `schemaVersion=2`，是为了守住已提交、不可变且已在 GitHub 公开的 P4 评测产物一致性，避免为了一个仅存在于 HTTP 错误 body 的端点错误码去作废报告/事件/清单的 schemaVersion 1。
+- `reportJson` 用 `enabled=False` 的清洗结果而非 `enabled=True`：落库报告保留模型原始合法标签（任务记录的是模型提交结论），但绝不让模型伪造的 `verifiedExcerpt` 混入存储；真正的证据结论由 `verificationJson` 与状态门禁表达。
+
+### 3. 过程中遇到的问题与处理
+
+- 首次为 wrapper 补“不可解析路径报错”测试时写了占位辅助函数，自查后立即改为直接断言 `resolve_node_exe` 返回 Path 与 `is_file()` 语义，不写伪断言。
+- 核查审查低项“AGENTS §9 要求故障注入覆盖服务 hang / 非法 JSON / 诱导重复”时发现：**本仓库 `AGENTS.md` 全文并无该条款**（grep `hang`/`invalid`/`故障注入` 均无命中，疑为审查模型引用了其他文件条款）。
+  - 技术上 T2 的两条规则只统计重复调用与 `meta.errorKind === 'timeout'` 超时率，`invalid_json` 本就不计入超时分子，因此无需为 T2 规则单独补 `invalid_json` 真实模型探针。
+  - `invalid_json` 与 `conn_refused` 的代码与映射覆盖已由 `service-client.test.ts`、`trace-terminal.test.ts`（15 字段终态映射组合）以及副项目 tracecrate 的 `pi-adapter.test.ts` / `pi-diagnostics.test.ts`（验证非 timeout 的 errorKind 不触发超时规则）承担。
+  - T2 补充验证所用的 2 个受控真实故障探针 trace 归属与样本哈希已在副仓库 tracecrate commit `588dfcc` 的 `docs/refactor-log.md` 完整登记（`probe-repeat-a1` sha256 `7d313ef83383d8f8ad84d496c4cc9136f1d52dcf969eb1ac7db0a0b91385129d`、`probe-timeout-a1` sha256 `1825d4556ff6f7fae0bc2dc8b98a3c0d4804a38baf590cef1eb01fe607ab7eb1`；在本机位于本仓库 gitignored `artifacts/raw/t2-probes/` 下），公开仓库不混入本机原始 trace 文件。
+
+### 4. 验证结果（全部实跑）
+
+- TS vitest（`node node_modules/vitest/dist/cli.js --run --config tools/incident-agent/vitest.config.ts`）：`16 files / 146 tests passed`（新增 1 项 openMs 测试，基线 145 全保留）。
+- TS 类型检查（`node node_modules/typescript/bin/tsc --noEmit -p tools/incident-agent/tsconfig.json`）：exit `0`。
+- Python pytest（`PYTHONDONTWRITEBYTECODE=1 .venv/Scripts/python.exe -m pytest -p no:cacheprovider tools/diag_service/tests tools/eval/tests -q`）：`122 passed`（新增 P8 清洗 1 + config 一致性/契约映射 2 + wrapper 路径与解析 1，基线 118 全保留）。合计自动测试 **268 项全绿**。
+- 根仓库 `npm run check`：exit `0`（全部检查阶段通过，含 `p4 machine paths`）。
+- 4 个修改后的 smoke `.mjs` 脚本 `node --check` 全部通过。
+- 真实 pi 端到端 smoke（不调用外部私有答案目录、不发布公开实验产物，仅调 `runner.run_once` 并传 `resolve_node_exe(None)` / `resolve_cli_js(None)` 自动解析结果）：自动正确解析出本机 `node.exe` 与 `cli.js`；`case-01` 实跑 `exitCode=0`、`terminationReason="completed"`、`turns=4`、`latencyMs=7337`、`serviceStopped=true`、报告提取 `status="ok"`、终态 trace 6 行。临时目录跑完已删除。
+- 追踪文件路径检查：`git grep "15798"` 仅剩上游原有 fixture 中无关 token 计数数字子串，无任何本机用户名路径残留。
+
+### 5. 开关、回滚与已知残余边界（接受项）
+
+- 回滚方式：本次为独立 `fix` commit，回退单个 commit 即可恢复原行为（回退后 `openMs=0` 与 P1 服务侧不拒 false 的旧不一致也一并恢复）。
+- 已知残余边界（审查列为非缺陷，本轮不改）：P4 wrapper 注入 pi 子进程的 `DEEPSEEK_API_KEY` 会被 pi 内置 bash 子进程继承（`docs/plan.md` 已记录）；分支 B 为宿主机应用层防护，P1 通过拦截 `env`/`printenv`/`set`/`/proc/*/environ`、敏感文件与根外读取收敛暴露面，但不宣称 OS/容器级隔离；P1-off 基线按契约延期。
 
 ### 6. 后续修正
 

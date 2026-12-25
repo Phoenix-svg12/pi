@@ -140,6 +140,9 @@ def load_config(path: str | Path) -> ServiceConfig:
         p3_retry_enabled=_flag(features_raw, "P3_RETRY_ENABLED", True),
         p3_circuit_breaker_enabled=_flag(features_raw, "P3_CIRCUIT_BREAKER_ENABLED", True),
     )
+    # Align with extension config.ts on sandbox branch B: P1 cannot be disabled at startup.
+    if not features.p1_enabled:
+        raise ConfigError("features.P1_ENABLED=false is rejected on sandbox branch B")
 
     base_url_raw = diagnostic.get("baseUrl")
     base_url: str | None = None

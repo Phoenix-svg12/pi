@@ -143,4 +143,20 @@ describe("incident runtime config", () => {
 		expect(result.config.features.P2_ENABLED).toBe(true);
 		expect(result.config.diagnostic.caseToken).toBe(raw.diagnostic.caseToken);
 	});
+
+	it("requires positive circuit openMs aligned with the Python service", () => {
+		const ws = workspace();
+		const zero = makeRawConfig(ws);
+		(zero.diagnostic.circuit as { openMs: number }).openMs = 0;
+		const zeroResult = parseIncidentConfig(zero);
+		expect(zeroResult.ok).toBe(false);
+
+		const negative = makeRawConfig(ws);
+		(negative.diagnostic.circuit as { openMs: number }).openMs = -5;
+		expect(parseIncidentConfig(negative).ok).toBe(false);
+
+		const positive = makeRawConfig(ws);
+		(positive.diagnostic.circuit as { openMs: number }).openMs = 1;
+		expect(parseIncidentConfig(positive).ok).toBe(true);
+	});
 });

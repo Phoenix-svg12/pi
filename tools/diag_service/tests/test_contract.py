@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
-from conftest import ServiceProcess
+import json
+from pathlib import Path
+
+import pytest
+from conftest import REPO_ROOT, ServiceProcess
+
+from app.config import ConfigError, load_config
 
 
 EVIDENCE_REF_KEYS = {"kind", "source", "locator", "snippetHash", "excerpt"}
@@ -91,3 +97,48 @@ def test_error_contract_shapes(service: ServiceProcess) -> None:
     )
     assert status == 409
     assert payload["error"]["code"] == 4009
+
+
+def test_config_openms_and_p1_branch_b_parity(
+    tmp_path: Path,
+    service: ServiceProcess,
+) -> None:
+    """Service config rejects openMs<=0 and P1_ENABLED=false, matching extension config.ts."""
+    base = json.loads(service.config_path.read_text(encoding="utf-8"))
+
+    for bad_open in (0, -1):
+        raw = json.loads(json.dumps(base))
+        raw["diagnostic"]["circuit"]["openMs"] = bad_open
+        path = tmp_path / f"bad-open-{bad_open}.json"
+        path.write_text(json.dumps(raw), encoding="utf-8")
+        with pytest.raises(ConfigError):
+            load_config(path)
+
+    raw_p1_off = json.loads(json.dumps(base))
+    raw_p1_off.setdefault("features", {})["P1_ENABLED"] = False
+    p1_off_path = tmp_path / "p1-off.json"
+    p1_off_path.write_text(json.dumps(raw_p1_off), encoding="utf-8")
+    with pytest.raises(ConfigError):
+        load_config(p1_off_path)
+
+    valid_path = tmp_path / "valid-open.json"
+    base["diagnostic"]["circuit"]["openMs"] = 100
+    valid_path.write_text(json.dumps(base), encoding="utf-8")
+    assert load_config(valid_path).features.p1_enabled is True
+
+
+def test_p8_error_codes_documented_in_contracts() -> None:
+    """Lock P8 HTTP error mapping in code to the single-source contract table."""
+    text = (REPO_ROOT / "docs" / "contracts.md").read_text(encoding="utf-8")
+    for fragment in (
+        "| `4010` | `409` |",
+        "| `4011` | `403` |",
+        "| `4012` | `404` |",
+        '"failedRefs"',
+        '"reason"',
+        '"gate_rejected"',
+        '"invalid_state"',
+        '"conflict"',
+        '"disabled": true',
+    ):
+        assert fragment in text

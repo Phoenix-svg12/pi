@@ -349,7 +349,7 @@ class TaskService:
                 WHERE taskId = ?
                 """,
                 (
-                    json.dumps(report, ensure_ascii=False),
+                    json.dumps(outcome["report"], ensure_ascii=False),
                     json.dumps(verification, ensure_ascii=False),
                     now,
                     task_id,

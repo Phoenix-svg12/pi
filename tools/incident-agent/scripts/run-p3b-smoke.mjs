@@ -24,7 +24,15 @@ import { fileURLToPath } from "node:url";
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(SCRIPT_DIR, "..", "..", "..");
-const PI_BIN = process.env.PI_BIN ?? "C:/Users/15798/.workbuddy/binaries/node/versions/22.23.4-6/pi";
+function resolveDefaultPiBin() {
+	const pathSep = process.platform === "win32" ? ";" : ":";
+	const candidates = [join(dirname(process.execPath), "pi")];
+	for (const dir of (process.env.PATH ?? "").split(pathSep)) {
+		if (dir) candidates.push(join(dir, "pi"));
+	}
+	return candidates.find((p) => existsSync(p)) ?? candidates[0];
+}
+const PI_BIN = process.env.PI_BIN ?? resolveDefaultPiBin();
 const PYTHON = join(REPO_ROOT, ".venv", "Scripts", "python.exe");
 const DIAG_DIR = join(REPO_ROOT, "tools", "diag_service");
 const EXTENSION = join(REPO_ROOT, "tools", "incident-agent", "src", "index.ts");

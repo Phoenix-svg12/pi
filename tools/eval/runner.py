@@ -26,11 +26,59 @@ except ImportError:  # pragma: no cover - non-Windows
     winreg = None  # type: ignore[assignment]
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_NODE_EXE = "C:/Users/15798/.workbuddy/binaries/node/versions/22.23.4-6/node.exe"
-DEFAULT_CLI_JS = (
-    "C:/Users/15798/.workbuddy/binaries/node/versions/22.23.4-6/"
-    "node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js"
+PI_CLI_PACKAGE_REL = (
+    Path("node_modules")
+    / "@earendil-works"
+    / "pi-coding-agent"
+    / "dist"
+    / "bundle"
+    / "cli.js"
 )
+
+
+def resolve_node_exe(explicit: Path | str | None = None) -> Path | None:
+    """Resolve node executable: explicit arg > INCIDENT_NODE_EXE > pi install dir node > PATH node.
+
+    Never hardcodes a machine-specific user profile path so the wrapper is portable across hosts.
+    """
+    if explicit is not None and str(explicit).strip():
+        return Path(explicit)
+    env_value = os.environ.get("INCIDENT_NODE_EXE")
+    if env_value:
+        return Path(env_value)
+    pi_bin = shutil.which("pi")
+    if pi_bin:
+        pi_dir = Path(pi_bin).resolve().parent
+        for name in ("node.exe", "node"):
+            candidate = pi_dir / name
+            if candidate.is_file():
+                return candidate
+    found = shutil.which("node")
+    return Path(found) if found else None
+
+
+def resolve_cli_js(explicit: Path | str | None = None) -> Path | None:
+    """Resolve pi dist/bundle/cli.js: explicit arg > INCIDENT_CLI_JS > standard global npm layouts."""
+    if explicit is not None and str(explicit).strip():
+        return Path(explicit)
+    env_value = os.environ.get("INCIDENT_CLI_JS")
+    if env_value:
+        return Path(env_value)
+    candidates: list[Path] = []
+    pi_bin = shutil.which("pi")
+    if pi_bin:
+        pi_dir = Path(pi_bin).resolve().parent
+        candidates.append(pi_dir / PI_CLI_PACKAGE_REL)
+        candidates.append(pi_dir.parent / "lib" / PI_CLI_PACKAGE_REL)
+    node_path = resolve_node_exe()
+    if node_path is not None:
+        node_dir = node_path.resolve().parent
+        candidates.append(node_dir / PI_CLI_PACKAGE_REL)
+        candidates.append(node_dir.parent / "lib" / PI_CLI_PACKAGE_REL)
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return None
 EXTENSION_REL = "tools/incident-agent/src/index.ts"
 DIAG_SERVICE_REL = "tools/diag_service"
 FIXTURES_REL = "fixtures/incidents"

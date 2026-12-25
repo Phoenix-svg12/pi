@@ -69,8 +69,8 @@ Unit tests:
 | `--max-turns` | `24` | Observed `turn_end` events; see limit semantics below |
 | `--total-timeout-ms` | `300000` | Wall-clock limit for the pi child process |
 | `--ground-truth-dir` | `INCIDENT_GROUND_TRUTH_DIR` | Required; must resolve outside the repository |
-| `--node-exe` | verified local `node.exe` path (env `INCIDENT_NODE_EXE`) | Node executable; started directly to avoid `.cmd`/shell wrappers on Windows |
-| `--cli-js` | verified local pi `dist/bundle/cli.js` path (env `INCIDENT_CLI_JS`) | Global pi CLI bundle |
+| `--node-exe` | auto-resolved (`INCIDENT_NODE_EXE` env, else sibling of `pi` on PATH, else PATH `node`) | Node executable; started directly to avoid `.cmd`/shell wrappers on Windows. No machine-specific path is hardcoded |
+| `--cli-js` | auto-resolved (`INCIDENT_CLI_JS` env, else global npm layout next to `pi`/`node`) | Global pi `dist/bundle/cli.js` bundle; if auto-detection fails (custom install location), pass this flag explicitly |
 | `--work-root` | `INCIDENT_EVAL_WORK_ROOT` or `<temp>/incident-eval-work` | Per-run directories and local raw archives |
 | `--fixtures-root` | `fixtures/incidents` | Case fixture root |
 | `--keep-workdirs` | off | Keep full per-run temp directories; otherwise raw trace/audit/logs are archived locally under `<workRoot>/raw-archive/<experimentId>/<runId>/` and the temp run dir is removed |
@@ -225,7 +225,9 @@ the remaining 2 runs. A case with 0 valid runs is excluded and does not shift th
   校验一致). The path and answer contents never enter prompts, child environments, runtime
   configs, public artifacts, this README, or the refactor log.
 
-Reproduction commands (pass the external private directory as `<外部私有目录>`):
+Reproduction commands (pass the external private directory as `<外部私有目录>`; if `node` and the global
+pi package are not in a standard PATH/npm layout on your machine, also export `INCIDENT_NODE_EXE` and
+`INCIDENT_CLI_JS` or add `--node-exe "<node.exe路径>" --cli-js "<cli.js路径>"` to each `run_eval.py` call):
 
 ```bash
 .venv/Scripts/python.exe tools/eval/run_eval.py \

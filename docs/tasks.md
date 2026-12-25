@@ -105,7 +105,7 @@ T1 and T2 are implemented in the **tracecrate** repository. This repository only
   - `tools/incident-agent/test/policy-approval.test.ts`
   - `tools/incident-agent/test/policy-audit.test.ts`
 - **接口/行为**:
-  - `tool_call` handler: allow L1/L2, block L4 with `{ block: true, reason }`, for L3 call `ctx.ui.confirm` only when `ctx.mode === "interactive"`; otherwise return block without awaiting UI.
+  - `tool_call` handler: allow L1/L2, block L4 with `{ block: true, reason }`, for L3 call `ctx.ui.confirm` only when `ctx.mode === "tui"`（兼容 `"interactive"`）; otherwise return block without awaiting UI.
   - Confirmation binds exact `toolCallId` and validated args; no cache, no fingerprint reuse; same args twice asks twice.
   - `argsSummary` redaction rules from `contracts.md` §5.1/§6.4; never full shell command, `caseToken`, API keys, or passwords.
   - Policy status output only stderr/log file; never `console.log` to stdout.

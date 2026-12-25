@@ -78,11 +78,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--node-exe",
-        default=os.environ.get("INCIDENT_NODE_EXE", runner.DEFAULT_NODE_EXE),
+        default=None,
+        help="node executable path (or set INCIDENT_NODE_EXE; otherwise auto-resolved from pi/PATH)",
     )
     parser.add_argument(
         "--cli-js",
-        default=os.environ.get("INCIDENT_CLI_JS", runner.DEFAULT_CLI_JS),
+        default=None,
+        help="pi dist/bundle/cli.js path (or set INCIDENT_CLI_JS; otherwise auto-resolved)",
     )
     parser.add_argument(
         "--work-root",
@@ -213,8 +215,8 @@ def run_experiment(
     fixtures_root: Path | str = DEFAULT_FIXTURES_ROOT,
     repo_root: Path | str = REPO_ROOT,
     work_root: Path | str,
-    node_exe: Path | str,
-    cli_js: Path | str,
+    node_exe: Path | str | None = None,
+    cli_js: Path | str | None = None,
     keep_workdirs: bool = False,
     api_key: str | None = None,
     git_bash: str | None = None,
@@ -245,12 +247,14 @@ def run_experiment(
     repo_root_path = Path(repo_root)
     fixtures_root_path = Path(fixtures_root)
     ground_truth_path = Path(ground_truth_dir)
-    node_path = Path(node_exe)
-    cli_path = Path(cli_js)
-    if not node_path.is_file():
-        raise RuntimeError(f"node executable not found: {node_path}")
-    if not cli_path.is_file():
-        raise RuntimeError(f"pi cli.js not found: {cli_path}")
+    resolved_node = runner.resolve_node_exe(node_exe)
+    resolved_cli = runner.resolve_cli_js(cli_js)
+    if resolved_node is None or not resolved_node.is_file():
+        raise RuntimeError("node executable not resolved; pass --node-exe or set INCIDENT_NODE_EXE")
+    if resolved_cli is None or not resolved_cli.is_file():
+        raise RuntimeError("pi cli.js not resolved; pass --cli-js or set INCIDENT_CLI_JS")
+    node_path = resolved_node
+    cli_path = resolved_cli
     resolved_git_bash = git_bash if git_bash is not None else runner.resolve_git_bash()
     if not resolved_git_bash or not Path(resolved_git_bash).is_file():
         raise RuntimeError("Git Bash not found; preflight cannot set shell.verified=true")

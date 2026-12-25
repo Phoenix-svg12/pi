@@ -805,3 +805,35 @@ def test_run_eval_end_to_end_with_fake_pi_and_service(
             service_command_factory=_service_factory(fakes["service"]),
             service_cwd=tmp_path,
         )
+
+
+def test_no_hardcoded_user_profile_paths_and_auto_resolution(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Wrapper and smoke scripts must not hardcode a machine user-profile path; env/explicit overrides win."""
+    runner_text = (EVAL_DIR / "runner.py").read_text(encoding="utf-8")
+    assert "C:/Users/" not in runner_text
+    assert "C:\\\\Users\\\\" not in runner_text
+
+    scripts_dir = REPO_ROOT / "tools" / "incident-agent" / "scripts"
+    for name in ("run-p1-smoke.mjs", "run-p2-smoke.mjs", "run-p3b-smoke.mjs", "run-p7-smoke.mjs"):
+        text = (scripts_dir / name).read_text(encoding="utf-8")
+        assert "C:/Users/" not in text
+        assert "C:\\\\Users\\\\" not in text
+
+    custom_node = tmp_path / "node.exe"
+    custom_cli = tmp_path / "cli.js"
+    custom_node.write_text("fake", encoding="utf-8")
+    custom_cli.write_text("fake", encoding="utf-8")
+
+    monkeypatch.setenv("INCIDENT_NODE_EXE", str(custom_node))
+    monkeypatch.setenv("INCIDENT_CLI_JS", str(custom_cli))
+    assert runner.resolve_node_exe() == custom_node
+    assert runner.resolve_cli_js() == custom_cli
+
+    explicit_node = tmp_path / "explicit-node.exe"
+    assert runner.resolve_node_exe(explicit_node) == explicit_node
+    missing = Path("Z:/missing-node-custom-dir/node.exe")
+    assert runner.resolve_node_exe(missing) == missing
+    assert not missing.is_file()

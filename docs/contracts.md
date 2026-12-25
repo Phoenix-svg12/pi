@@ -63,7 +63,7 @@ The wrapper generates one JSON file per run outside `allowedReadRoot` (outside t
 | `diagnostic.maxRetries` | integer | yes | Retries after first attempt; default `1` (max 2 attempts) |
 | `diagnostic.circuit.failureThreshold` | integer | yes | Consecutive failed diagnostic calls; default `3` |
 | `diagnostic.circuit.failureWindowMs` | integer | yes | Window for consecutive calls; default `60000` |
-| `diagnostic.circuit.openMs` | integer | yes | Open cooldown before half-open; default `30000` |
+| `diagnostic.circuit.openMs` | integer | yes | Open cooldown before half-open (positive integer `> 0`, rejected if `<= 0` by both extension and service); default `30000` |
 | `trace.rawRunJsonlPath` | string | yes | Absolute path of this run's terminal event JSONL; single writer |
 | `trace.policyAuditPath` | string | yes | Absolute path of P1 audit JSONL; local, not public manifest |
 | `tasks.dbPath` | string | yes | Absolute SQLite path for P8 task tables (may be unused when P8 task state is off) |
@@ -233,6 +233,9 @@ Responses:
 | `4001` | `400` | Request validation/type/unknown-field failure (including Pydantic `RequestValidationError`, missing fields, extra `root` field), invalid/unsafe `path`, missing file, or semantic contract violation in the request. A custom `RequestValidationError` handler must convert FastAPI's default 422 to `400` + `4001`. |
 | `4003` | `401` | Missing, wrong, or unknown `caseToken`. |
 | `4009` | `409` | Idempotency conflict on `/parse`: same `(caseToken, idempotencyKey)` already stored with a different canonical request body. |
+| `4010` | `409` | P8 task endpoints only: gate rejection or invalid task state/conflict (details in §7.2 error mapping). |
+| `4011` | `403` | P8 task endpoints only: `P8_TASK_STATE_ENABLED=false` disables P8 task APIs (`disabled: true` in `error`). |
+| `4012` | `404` | P8 task endpoints only: `taskId` not found in the task store. |
 | `5000` | `500` | Unexpected internal error. Body must not include source contents or secrets. |
 
 Error body shape:
@@ -487,6 +490,17 @@ P8 HTTP adapters (same service, `caseToken` auth, `extra="forbid"`), used by wra
 
 `confirmCompletion` has no HTTP adapter in this phase; it is invoked by the test/confirmation provider or the future local CLI. The P6 read-only page never confirms.
 
+P8 HTTP error mapping (all three routes share `AuthFirstRoute` and `extra="forbid"`):
+
+- Auth and body validation reuse `401 + 4003` (wrong/missing `caseToken`, checked first) and `400 + 4001` (extra fields, bad types, or invalid report shape via `validate_report`).
+- `P8_TASK_STATE_ENABLED=false`: `403` with `{"error": {"code": 4011, "message": "P8 task state disabled", "disabled": true}}`; no DB write and no task DB file creation.
+- Unknown `taskId`: `404` with `{"error": {"code": 4012, "message": "task not found"}}`.
+- `409 + 4010` state/gate failures: `error` contains base `{code, message}` plus `"reason"` and (when a target row state is known) `"state"` (current task state string, never updated on failure):
+  - `reason = "gate_rejected"`: primary root-cause evidence failed verification; also includes `"failedRefs": [<0-based ref indices in candidates[0].evidenceRefs that failed>]` (empty array if candidate 0 has no refs). State remains `running`, `reportJson`/`verificationJson`/`updatedAt` unchanged.
+  - `reason = "invalid_state"`: action not allowed from current state (including terminal `completed` and non-`running` submit).
+  - `reason = "conflict"`: metadata/state immutability conflict (`409 + 4010`): create `runId` with different immutable metadata (`state` = existing row state), create `taskId` collision with another `runId` (`state` omitted), or `resume` with a conflicting `runId` (`state` = current row state).
+- Task `reportJson` stored on a successful `submit-for-review` is the cleaned report (model-supplied `verifiedExcerpt` removed, invalid `confidence` normalized to `unchecked`, valid `confirmed`/`speculative` labels preserved per §2.3 `P2_ENABLED=false` label rules, while gate pass/fail itself is computed independently of `P2_ENABLED`).
+
 ## 8. Evaluation artifacts
 
 ### 8.1 Public manifest (`artifacts/manifests/<experimentId>.json`)
@@ -549,4 +563,5 @@ P4 wrapper defaults: `maxTurns=24` (`turn_end` count) and `totalTimeoutMs=300000
 
 - `schemaVersion` starts at `1` in this document and in all emitted artifacts.
 - Changing any field, enum, error mapping, flag name/default, path rule, manifest/results key, or event schema requires: update this file, bump `schemaVersion`, and update contract tests in the same change.
+- Post-audit documentation sync note (P8 error codes `4010`/`4011`/`4012`): these codes were already asserted by P8 tests and shipped in P8 HTTP error bodies (they never appear inside versioned `schemaVersion: 1` artifacts — runtime config, report, trace, manifest, or `results.jsonl`). To keep committed immutable P4 evaluation manifests/results valid and avoid forcing a global `schemaVersion` bump to `2`, P8's HTTP error mapping is documented in §3.3/§7.2 and locked by a contract test (`test_p8_error_codes_documented_in_contracts`) in the same change instead of a global schema bump. Also aligned cross-language config rules in §1: `diagnostic.circuit.openMs` must be `> 0` and both extension and Python service reject `P1_ENABLED=false` on sandbox branch B.
 - Contract tests must assert: EvidenceRef hash/locator rules; two-layer request rejection (`root` → 400+4001; wrong caseToken → 401+4003; same key different body → 409+4009); event field types/enums and terminal mapping; manifest has no `localRawTracePath`; results key set; flag defaults; P8 transition guards.

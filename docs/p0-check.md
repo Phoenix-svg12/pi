@@ -6,7 +6,7 @@ Scope: P0 preflight only; no P1 business implementation code.
 
 ## 0. Summary
 
-- Global pi found by absolute path: `C:/Users/15798/.workbuddy/binaries/node/versions/22.23.4-6/pi`, version **1.11.0**.
+- Global pi found by absolute path: `<pi安装目录>/pi`, version **1.11.0**.
 - `DEEPSEEK_API_KEY` is present in the current ZCode process (non-empty, length 35), but it is **not** the value currently stored in the Windows User environment variable (SHA-256 fingerprints differ). Using the current process value produced HTTP 401 `authentication_error`; explicitly injecting the Windows User value into the child process made the model call succeed.
 - Minimal extension load and echo tool call succeeded with the injected User-level key.
 - Hook probe succeeded on global pi 1.11.0; all four hook conclusions are below.
@@ -17,8 +17,8 @@ Scope: P0 preflight only; no P1 business implementation code.
 Commands:
 
 ```bash
-"C:/Users/15798/.workbuddy/binaries/node/versions/22.23.4-6/pi" --version
-"C:/Users/15798/.workbuddy/binaries/node/versions/22.23.4-6/pi" --list-models deepseek
+"<pi安装目录>/pi" --version
+"<pi安装目录>/pi" --list-models deepseek
 ```
 
 Key output:
@@ -66,7 +66,7 @@ Command shape:
 
 ```bash
 DEEPSEEK_API_KEY="$(powershell.exe -NoProfile -NonInteractive -Command '[Environment]::GetEnvironmentVariable("DEEPSEEK_API_KEY","User")' | tr -d '\r\n')" \
-"C:/Users/15798/.workbuddy/binaries/node/versions/22.23.4-6/pi" \
+"<pi安装目录>/pi" \
   -e "E:/Phoenix/AgentProject/pi/artifacts/tmp/p0-probe/hello.ts" \
   --no-extensions -p --mode json \
   --provider deepseek --model deepseek-flash --thinking low \
@@ -182,5 +182,5 @@ Do not treat `npm run check` as green until the generated model data is hydrated
 `git status --short` 仅 `?? docs/p0-check.md`（提交前）。
 
 后续评测运行约定（已实测通过）：
-- 运行器使用全局 pi 1.11.0 绝对路径 `C:/Users/15798/.workbuddy/binaries/node/versions/22.23.4-6/pi`，扩展通过 `-e <扩展.ts> --no-extensions` 加载，无需 build 本地仓库。
+- 运行器使用全局 pi 1.11.0 绝对路径 `<pi安装目录>/pi`，扩展通过 `-e <扩展.ts> --no-extensions` 加载，无需 build 本地仓库。
 - Key 注入：评测/验证 wrapper 读取 Windows User 环境变量中的 `DEEPSEEK_API_KEY` 注入子进程 env（当前 ZCode 进程继承的是旧 Key 会返回 401；注入 User 环境变量 Key 后实测 deepseek-flash 调用成功），不打印、不落盘 Key。

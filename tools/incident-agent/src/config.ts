@@ -106,8 +106,8 @@ function validateDiagnostic(errors: string[], raw: unknown): IncidentDiagnosticC
 		if (!isInteger(source.failureWindowMs) || source.failureWindowMs < 1) {
 			errors.push("diagnostic.circuit.failureWindowMs must be a positive integer");
 		}
-		if (!isInteger(source.openMs) || source.openMs < 0) {
-			errors.push("diagnostic.circuit.openMs must be a non-negative integer");
+		if (!isInteger(source.openMs) || source.openMs < 1) {
+			errors.push("diagnostic.circuit.openMs must be a positive integer");
 		}
 		circuit = {
 			failureThreshold: typeof source.failureThreshold === "number" ? source.failureThreshold : 0,

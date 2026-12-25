@@ -479,3 +479,50 @@ def test_tasks_submit_gate_does_not_depend_on_p2_enabled(service_factory: Servic
     assert payload["task"]["state"] == "awaiting_confirm"
     verification = json.loads(payload["task"]["verificationJson"])
     assert verification["mainRootCauseVerified"] is True
+
+
+def test_tasks_submit_persists_cleaned_report_without_model_excerpts(service: ServiceProcess) -> None:
+    """Direct HTTP submit must store the cleaned report, never model-supplied verifiedExcerpt."""
+    status, created = service.post("/tasks", create_body(service))
+    assert status == 200
+    task_id = str(created["task"]["taskId"])
+
+    ref0 = {**log_ref(service.root), "verifiedExcerpt": "FORGED_MODEL_EXCERPT_SHOULD_NOT_PERSIST"}
+    ref1 = {**metric_ref(service.root), "verifiedExcerpt": "FORGED_MODEL_EXCERPT_SHOULD_NOT_PERSIST"}
+    report = make_report(
+        [ref0, ref1],
+        candidates=[
+            {
+                "module": "payment-svc",
+                "causeCode": "POOL_EXHAUSTED",
+                "confidence": "speculative",
+                "evidenceRefs": [ref0, ref1],
+            },
+            {
+                "module": "other-svc",
+                "causeCode": "SECONDARY",
+                "confidence": "bogus-label",
+                "evidenceRefs": [],
+            },
+        ],
+    )
+    status, payload = service.post(
+        f"/tasks/{task_id}/submit-for-review",
+        submit_body(service, report),
+    )
+    assert status == 200
+    assert payload["task"]["state"] == "awaiting_confirm"
+
+    row = fetch_task_row(service, task_id)
+    assert row is not None
+    stored_raw = row["reportJson"]
+    assert stored_raw is not None
+    assert "FORGED_MODEL_EXCERPT_SHOULD_NOT_PERSIST" not in stored_raw
+    assert "verifiedExcerpt" not in stored_raw
+
+    stored = json.loads(stored_raw)
+    assert json.loads(payload["task"]["reportJson"]) == stored
+    # P2-disabled label rules on stored report: valid labels kept, invalid normalized to unchecked.
+    assert stored["candidates"][0]["confidence"] == "speculative"
+    assert stored["candidates"][1]["confidence"] == "unchecked"
+    assert len(stored["candidates"][0]["evidenceRefs"]) == 2
