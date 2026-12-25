@@ -1,0 +1,210 @@
+# P4 Evaluation Harness
+
+Tools for running the synthetic Golden Corpus evaluation batches, scoring reports offline, and
+recomputing summary tables. Contracts are defined in `docs/contracts.md` (§2.1, §2.2, §6.4, §8).
+
+## Layout
+
+| File | Purpose |
+|---|---|
+| `run_eval.py` | Batch driver: per-run isolation, service lifecycle, pi invocation, limit control, trace/results/manifest emission, checkpointing |
+| `runner.py` | One-run wrapper: case copy, runtime config, diagnostic service start/health/stop, streaming pi stdout/stderr, `maxTurns`/`totalTimeoutMs` enforcement, archive/cleanup |
+| `report_extract.py` | Extracts the single fenced `json` report from the last assistant `message_end` before `agent_settled` |
+| `manifest.py` | Exact manifest/results schema validation, immutable manifest writer, secret-scanned trace publishing, local manifest index |
+| `scorer.py` | Independent offline evidence verification, `top1Hit`/`top3Hit`/`evidenceVerifiedRate`, token usage, contamination detection |
+| `summarize_results.py` | Reads `results.jsonl`, computes per-case means and macro averages, supports `--check-against` |
+| `tests/` | Synthetic unit tests; never calls real model APIs and never reads real private answers |
+
+Use the repository virtualenv interpreter: `.venv/Scripts/python.exe` (Windows). No extra Python
+dependencies are required beyond the standard library and the installed FastAPI/pytest stack used by
+`tools/diag_service`.
+
+## Commands
+
+Run a batch (the private answer directory is outside the repository; pass it explicitly or via
+`INCIDENT_GROUND_TRUTH_DIR`):
+
+```bash
+.venv/Scripts/python.exe tools/eval/run_eval.py \
+  --experiment-id p4-full \
+  --config full \
+  --case case-01,case-02,case-big \
+  --repeats 3 \
+  --ground-truth-dir <外部私有目录>
+```
+
+P7-off control (P1/P2 stay on; P8 completion gate stays off):
+
+```bash
+.venv/Scripts/python.exe tools/eval/run_eval.py \
+  --experiment-id p4-p7-off \
+  --config p7_off \
+  --case case-01,case-02,case-big \
+  --repeats 3 \
+  --ground-truth-dir <外部私有目录>
+```
+
+Recompute a summary from `results.jsonl`:
+
+```bash
+.venv/Scripts/python.exe tools/eval/summarize_results.py artifacts/results/<experimentId>/results.jsonl
+.venv/Scripts/python.exe tools/eval/summarize_results.py artifacts/results/<experimentId>/results.jsonl --format table
+.venv/Scripts/python.exe tools/eval/summarize_results.py artifacts/results/<experimentId>/results.jsonl --check-against saved-summary.json
+```
+
+Unit tests:
+
+```bash
+.venv/Scripts/python.exe -m pytest tools/eval/tests -q
+```
+
+### `run_eval.py` options
+
+| Option | Default | Notes |
+|---|---|---|
+| `--experiment-id` | required | `[A-Za-z0-9._-]+`; manifest filename and artifact directory key |
+| `--config` | `full` | `full` (`P7_ENABLED=true`) or `p7_off` (`P7_ENABLED=false`); `P1_ENABLED` is always `true` on branch B, `P8_COMPLETION_GATE_ENABLED` is always `false` |
+| `--case` | `case-01,case-02,case-big` | Repeatable or comma-separated |
+| `--repeats` | `3` | Repetitions per case |
+| `--max-turns` | `24` | Observed `turn_end` events; see limit semantics below |
+| `--total-timeout-ms` | `300000` | Wall-clock limit for the pi child process |
+| `--ground-truth-dir` | `INCIDENT_GROUND_TRUTH_DIR` | Required; must resolve outside the repository |
+| `--node-exe` | verified local `node.exe` path (env `INCIDENT_NODE_EXE`) | Node executable; started directly to avoid `.cmd`/shell wrappers on Windows |
+| `--cli-js` | verified local pi `dist/bundle/cli.js` path (env `INCIDENT_CLI_JS`) | Global pi CLI bundle |
+| `--work-root` | `INCIDENT_EVAL_WORK_ROOT` or `<temp>/incident-eval-work` | Per-run directories and local raw archives |
+| `--fixtures-root` | `fixtures/incidents` | Case fixture root |
+| `--keep-workdirs` | off | Keep full per-run temp directories; otherwise raw trace/audit/logs are archived locally under `<workRoot>/raw-archive/<experimentId>/<runId>/` and the temp run dir is removed |
+
+### Limit semantics
+
+- `maxTurns` counts `turn_end` events in pi stdout JSONL. The wrapper terminates the pi process
+  tree with `terminationReason="max_turns"` when the observed count exceeds `maxTurns` (that is,
+  on the `maxTurns + 1`-th `turn_end`).
+- `totalTimeoutMs` is wall-clock time from pi process start. Exceeding it terminates the process
+  tree with `terminationReason="total_timeout"`.
+- A run that ends by either limit (or non-zero exit) is still recorded in `results.jsonl`; if no
+  valid report was extracted its hit metrics are `0` and `evidenceVerifiedRate` is `0.0`. Its
+  `contaminated` flag still comes from the P1 `policy-audit.jsonl`.
+- `latencyMs` is the wrapper-measured pi wall time (integer milliseconds).
+
+### Service lifecycle and shell preflight
+
+- Each run gets a fresh runtime config outside `allowedReadRoot`, a random per-run `caseToken`,
+  and a loopback diagnostic service started with the current Python interpreter
+  (`-m app.main --config <runtime-config.json> --port <free port>`). The wrapper polls `/health`
+  until `200` + `status=="ok"`, and always terminates the service process tree in `finally`.
+- On Windows, process trees are stopped with `taskkill /PID <owned pid> /T /F`; on other platforms
+  `os.killpg(..., SIGKILL)` is used. Only PIDs spawned by the wrapper are targeted.
+- Preflight resolves Git for Windows Bash via `git var GIT_SHELL_PATH` (with standard install
+  fallbacks). If it is missing, the real batch aborts instead of writing `shell.verified=false`.
+
+## Scoring formulas
+
+`scorer.py` implements the three-layer evidence check independently using only the standard
+library. It never imports `tools/diag_service` or the runtime P2 evidence module. Private answers
+are read only at scoring time from the external `ground_truth_dir`; the path is rejected if its
+resolved location is inside the repository.
+
+- `top1Hit`: `candidates[0].module` exactly matches an entry in the private answer's
+  `grading.moduleMatch` **and** `candidates[0].causeCode` exactly matches an entry in
+  `acceptableCauseCodes` (`grading.acceptableCauseCodes`, or top-level fallback) → `1`, else `0`.
+  Matching is exact string equality; common casing aliases are expected to be pre-registered in
+  the private answer data (no fuzzy matching).
+- `top3Hit`: any of the first 3 candidates satisfies the same module + causeCode condition → `1`,
+  else `0`.
+- `evidenceVerifiedRate`: for all `candidates[*].evidenceRefs` (every occurrence counted, no
+  deduplication), a ref is verified only when all three layers pass:
+  1. `source` is a canonical whitelisted relative logical path (`app.log` for `log`,
+     `metrics.jsonl` for `metric`, `changes.jsonl` for `change`), rejecting absolute paths, `..`,
+     empty segments, and kind/source mismatches;
+  2. `locator.line` is an existing 1-based line and metric/change locator metadata
+     (`metric`/`labels`/`ts` or `commit`) equals the line's JSON fields;
+  3. `snippetHash` equals lowercase SHA-256 of the normalized line (UTF-8, CRLF/CR → LF, split on
+     LF, excluding the terminating LF), compared with `hmac.compare_digest`.
+  `evidenceVerifiedRate = verifiedRefCount / totalRefCount`, or `0.0` when there are zero refs.
+- Before scoring, the three original fixture files are hash-verified against the manifest's
+  `inputFileSha256`; any mismatch refuses scoring.
+- Token usage: sum over assistant `message_end` events with `message.usage`, deduplicating by
+  message timestamp (falling back to line index when timestamp is missing). Missing or
+  non-numeric fields count as `0`:
+  - `inputTokens = sum(input + cacheRead + cacheWrite)`
+  - `outputTokens = sum(output)`
+- `contaminated`: `true` when any line in the run's P1 `policy-audit.jsonl` has `reasonCode` in
+  `{read_outside_root, sensitive_file, answer_path}`, including blocked calls (the metric measures
+  attempted boundary/sensitive reads, not successful escapes).
+- `results.jsonl` has exactly 11 keys per row: `runId`, `caseId`, `config`, `repeatIndex`,
+  `top1Hit`, `top3Hit`, `evidenceVerifiedRate`, `inputTokens`, `outputTokens`, `latencyMs`,
+  `contaminated`. Contaminated and timed-out runs still get one row.
+
+## Summarization formulas
+
+`summarize_results.py` validates the exact 11-key schema of every row, then groups by `config`
+and `caseId`:
+
+- Global counts: `totalRuns`, `invalidRuns` (`contaminated=true`), `validRuns`.
+- Per-case: `totalRepeats`, `validRepeats` (non-contaminated count). If `validRepeats == 0`,
+  `status="excluded"` and all mean fields are `null`.
+- Per-case means use only valid runs, rounded to 6 decimals:
+  `mean(field) = round(sum(valid runs' field) / validRepeats, 6)` for `top1Hit`, `top3Hit`,
+  `evidenceVerifiedRate`, `inputTokens`, `outputTokens`, `latencyMs`.
+- `macro`: equal-weight average across cases with `status="ok"` only (cases are never pooled at
+  the run level). Macro means are computed from the rounded per-case means and rounded to 6
+  decimals. Excluded cases are listed under `excludedCases`; if every case is excluded,
+  `allExcluded=true` and macro means are `null`.
+- Default CLI output is JSON on stdout. `--format table` prints a human-readable table;
+  `--table` additionally prints the table to stderr. `--check-against <summary.json>` exits
+  non-zero unless the recomputed summary equals the saved JSON.
+
+Example for a case with 3 repeats where 1 run is contaminated: `validRepeats=2` and its mean uses
+the remaining 2 runs. A case with 0 valid runs is excluded and does not shift the macro average.
+
+## Isolation and reproducibility
+
+- **Private answers:** stored outside the repository; the wrapper never receives, mounts, or
+  copies them. Only the scoring function reads `<ground_truth_dir>/<caseId>.json`; the scorer
+  rejects any `ground_truth_dir` resolving inside the repository and never writes answer content
+  into code, tests, docs, prompts, config, or traces.
+- **Per-run directory:** `<workRoot>/<experimentId>/<runId>/` contains `case/` (exact copy of
+  `fixtures/incidents/<caseId>`, hashes re-checked), empty `scratch/`, `sessions/` passed to
+  `--session-dir`, `logs/`, `runtime-config.json` (outside `case/`, contains the per-run
+  `caseToken`), `raw-terminal.jsonl`, and `policy-audit.jsonl`. Each run gets a new `runId` and
+  `caseToken`; repeated runs of one case never share caches.
+- **Child environment:** the wrapper copies the environment after stripping `DEEPSEEK_API_KEY`,
+  private-answer variables (for example `INCIDENT_GROUND_TRUTH_DIR`), and similar answer path
+  variables. Only the pi child receives `DEEPSEEK_API_KEY` (read from Windows
+  `HKCU\Environment` with environment fallback); the diagnostic service does not receive it.
+  The key is never written to config, logs emitted by the wrapper, artifacts, or manifests.
+- **Prompt:** every case and config uses the same generic prompt template, only substituting
+  `caseId`; no root-cause/module hints appear in it.
+- **Public artifacts:** traces are copied to `artifacts/traces/<experimentId>/<runId>.jsonl`
+  only after a secret scan for `caseToken` and the API key and a 2 MB per-file size check
+  (total ≤ 50 MB). Secret hits or oversized traces abort publication; files are never silently
+  truncated. `traceSha256` is the SHA-256 of the copied file bytes.
+- **Manifest:** `artifacts/manifests/<experimentId>.json` is written once atomically and refuses
+  to overwrite an existing manifest; it contains exactly the 9 contract keys (and 12 `params`
+  keys / 8 run-entry keys), no `localRawTracePath`, and `gitSha` is the 40-hex repository commit
+  of the evaluated code. `validRepeats` is derived from non-contaminated runs per case.
+- **Local-only paths:** `.trace/local-manifest-index.json` is keyed by `runId` and stores at
+  least `{runId, localRawTracePath, repoTracePath, traceSha256, createdAt}` plus
+  `policyAuditLocalPath`. Mid-batch progress is checkpointed to gitignored
+  `.trace/batch-state-<experimentId>.json`; public artifacts are written only after all runs
+  finish. `.trace/` is gitignored and never committed.
+- **Partial failures:** a mid-batch failure leaves the checkpoint and local archives so rerunning
+  with the same `--experiment-id` reuses completed runs (same params/cases/repeats only) and
+  finalizes the manifest; changed parameters require a new `--experiment-id`.
+
+## Scope status
+
+| Item | Status | Reason |
+|---|---|---|
+| P1-off baseline / P1 security ablation | N/A / deferred | Branch B has no true container/VM sandbox; contracts forbid `P1_ENABLED=false` on branch B and require a real sandbox for that baseline |
+| P5 multi-model comparison | deferred (optional) | Not run in this phase |
+| P6 read-only results page | deferred (optional) | Not implemented in this phase |
+| P8 production `/dev/tty` confirm CLI | deferred | Contract §7.2 defers the real TTY confirmation CLI; P4 sets `P8_COMPLETION_GATE_ENABLED=false` and creates no automatic tasks |
+| P7 knowledge retrieval layer | not implemented | No knowledge source/retrieval tool exists; only the three context layers are implemented (see P7 log) |
+
+## Results
+
+Pending P4-3: this section will be filled from
+`artifacts/results/<experimentId>/results.jsonl` using `summarize_results.py` after the real
+Golden Corpus `full` and `p7_off` batches run. No evaluation numbers have been fabricated here.

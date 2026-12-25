@@ -705,3 +705,131 @@ const createdTask = await postJson(`${baseUrl}/tasks`, buildCreateBody(runtime),
 ### 6. 后续修正
 
 （暂无）
+
+## P4 — Golden Corpus 评测代码（P4-1 + P4-2）
+
+日期：2026-12-25
+分支：`feat/incident-triage`
+范围：仅 P4-1 wrapper/隔离与 P4-2 独立 scorer/汇总代码、单元测试与 README 骨架；真实 Golden Corpus 批次（P4-3，含 `full` 与 `p7_off` 各 case 重复运行与结果数字回填）留待下一轮在代码 commit 之后执行。未修改 `docs/contracts.md`、`docs/spec.md`、`docs/tasks.md`（沿用 `schemaVersion=1` 与 §2/§6.4/§8 契约）；未修改任何 TS 运行时代码。
+
+### 1. 改了什么
+
+- `tools/eval/__init__.py`（新增）：包标记。
+- `tools/eval/report_extract.py`（新增）：从 pi stdout JSONL 中只取首次 `agent_settled` 之前的最后一条 assistant `message_end` 文本，拼接 `type=="text"` 项，按 ` ```json ` 代码块提取最终报告；0 个块/多个块/坏 JSON/非报告形状分别返回 `none`/`multiple_blocks`/`invalid_json`/`not_report` 且 `report=None`，不抛异常。
+- `tools/eval/runner.py`（新增）：
+  - `RunOptions`/`RunOutcome` 数据类；`copy_case_inputs()` 校验原始三文件存在后 `shutil.copytree` 复制并断言复制件 sha256 与原始一致；`build_runtime_config()` 生成与契约 §1.3 一致的配置（`P1_ENABLED=true` 永远开启、`P8_COMPLETION_GATE_ENABLED=false`、`P7_ENABLED` 由 `p7_enabled` 控制、每次 run 新生成 `secrets.token_hex(16)` caseToken，config 在 `runDir` 根而不在 `allowedReadRoot` 内）。
+  - `build_pi_args()` 直接构造 `[node.exe, cli.js, "-p", "--mode", "json", "--provider", "deepseek", "--model", "deepseek-flash", "--thinking", "low", "-e", <extension>, "--no-extensions", "--session-dir", <sessions>, "--tools", ..., "--incident-config", <config>, prompt]`，绕过 Windows 下无后缀 sh 脚本与 `.cmd` 包装的 WinError 193；不加 `--no-session` 以保留运行级 session 目录。
+  - `sanitize_env()` 移除 `DEEPSEEK_API_KEY` 与含 `ground_truth`/`ground-truth`/`private_eval`/`private-eval`/`answer_dir` 等环境变量；仅 pi 子进程注入 `DEEPSEEK_API_KEY`（Windows 下 `read_deepseek_api_key()` 先读 `HKCU\Environment`，再回退进程 env），服务子进程不接收 key；token 不进入 env/prompt。
+  - 服务生命周期：临时 socket 取空闲端口；`[sys.executable, "-m", "app.main", "--config", ..., "--port", ...]` 启动，轮询 `http://127.0.0.1:<port>/health`（无代理 opener，0.5s 超时，默认 20s 上限），绑定冲突最多换端口重试 5 次；`finally` 中必停进程树（Windows `taskkill /PID <owned pid> /T /F`，POSIX `os.killpg(SIGKILL)`），`service_stopped` 由 `poll() is not None` 计算。
+  - stdout/stderr 双后台线程逐行落盘到 `logs/pi-stdout.jsonl` / `logs/pi-stderr.log`（每次 flush，防管道缓冲死锁）；stdout 每行尝试 `json.loads`，非法行落盘并计数 `nonJsonStdoutLines`，累计 `turn_end` 计数；主循环每 0.1s 检查墙钟超时与 `turnCount > maxTurns`，超限杀掉 pi 进程树并记录 `terminationReason`（`completed` / `process_error` / `max_turns` / `total_timeout`）；正常退出也保留已收 stdout 事件供提取报告。`latencyMs` 为 wrapper 实测 pi 起止墙钟毫秒。
+  - 默认清理：`keep_workdirs=False` 时把 `raw-terminal.jsonl`、`policy-audit.jsonl` 与三份日志复制到 `<workRoot>/raw-archive/<experimentId>/<runId>/` 后删除临时 `runDir`；`keep_workdirs=True` 保留完整目录。缺失的 raw trace/audit 会创建空文件以保证产物路径存在。
+  - 通用 prompt `build_prompt(case_id)` 所有 case/config 一字不差只替换 caseId，不包含任何具体模块/根因提示词。
+- `tools/eval/manifest.py`（新增）：精确键集合校验（顶层 9 键、`params` 12 键、run entry 8 键）、`default_params()`、`compute_input_file_sha256()`（原始 fixtures 三文件）、`git_head_sha()`（40 位小写 hex 校验）、`build_manifest()`/`validate_manifest()`/`validate_run_entry()`、`validate_public_payload()`（拒绝 `localRawTracePath`/`local-manifest-index` 字面量与显式 forbidden secret 值）、`write_public_manifest()`（`"xb"` 独占创建，已存在即抛 `FileExistsError`，拒绝覆盖）、`publish_repo_trace()`（≤2MB、按字节扫描 `caseToken`/API Key 等 forbidden 值，检出即抛 `SecretLeakError` 且不写公开目录，绝不截断；复制后按实际字节计算 sha256）、`validate_total_trace_size()`（≤50MB）、`update_local_manifest_index()`（以 `runId` 为顶层键增量 merge 到 `.trace/local-manifest-index.json`，要求至少 5 个必需字段）。
+- `tools/eval/scorer.py`（新增）：**纯标准库独立实现**，AST 检查确认不 import 任何 `diag_service`/`evidence` 模块：
+  - `canonical_logical_source()`/`CaseSourceReader`：白名单 `app.log`/`metrics.jsonl`/`changes.jsonl` 与 kind-source 一一映射，拒绝绝对路径、`..`、空段、反斜杠逃逸；读取原始 fixtures 前先以 `hmac.compare_digest` 核验三文件 sha256 与 manifest `inputFileSha256` 一致，不符抛 `InputHashMismatchError`；CRLF/CR 归一 LF 后按行切分。
+  - `verify_evidence_ref()` 三层校验：source 白名单+归一化、locator line 存在及 metric/change 元数据严格匹配（`labels` 用 dict 完全相等）、`snippetHash` 小写 64hex 与归一化行 UTF-8 sha256 比较。
+  - `load_ground_truth()`：强制 `ground_truth_dir` 的 realpath 在仓库根之外（`GroundTruthPathError`），仅读取 `grading.moduleMatch` 与 `acceptableCauseCodes` 列表供评分，不缓存/复制其余私有内容。
+  - `score_hits()`：module 与 causeCode 均做严格字符串相等匹配；`top3Hit` 仅检查前 3 候选；`evidence_verified_rate()` 对所有候选全部 ref 按出现次数计数，0 条时 `0.0`。
+  - `compute_token_usage()`：累加 assistant `message_end.usage` 的 `input + cacheRead + cacheWrite` 与 `output`，按 `(timestamp, message.id)` 去重（无 timestamp 退回行号），缺失/非数字/负数按 0，输出整数。
+  - `determine_contaminated()`：逐行解析 P1 audit，`reasonCode` 属于 `{read_outside_root, sensitive_file, answer_path}` 即 `True`（即使 `blocked=true`）。
+  - `score_run()`/`build_result_row()`/`validate_result_row()`：精确 11 键且校验类型范围；无报告仍写 0 分 row 并保留 token/延迟/污染判定。
+- `tools/eval/summarize_results.py`（新增）：`read_results_jsonl()` 跳过空行并逐行校验 11 键；`summarize()` 输出全局 `totalRuns/invalidRuns/validRuns`、按 `config` 分组（组内 `cases` + `macro`）；每 case 只统计非污染 run，`validRepeats==0` 标 `status="excluded"` 且各项 mean 为 `None`；非空 case 各项 mean 保留 6 位小数；`macro` 仅对 `status=="ok"` 的 case 均值做等权平均（绝不 pool 所有 run），记录 `includedCases`/`excludedCases`/`allExcluded`；CLI 默认 stdout 输出合法 JSON，`--format table` 输出人读表格，`--table` 同时写 stderr，`--check-against <summary.json>` 精确比对并在不一致时非 0 退出，key 集合错误/非法 JSON 非 0 退出。
+- `tools/eval/run_eval.py`（新增）：P4 批跑 driver。CLI 参数：`--experiment-id`、`--config {full,p7_off}`、`--case`（可重复/逗号，默认 `case-01,case-02,case-big`）、`--repeats`（默认 3）、`--max-turns`（默认 24）、`--total-timeout-ms`（默认 300000）、`--ground-truth-dir`（或 env `INCIDENT_GROUND_TRUTH_DIR`，必填且不硬编码本机答案路径）、`--node-exe`/`--cli-js`（支持 env 覆盖）、`--work-root`、`--fixtures-root`、`--keep-workdirs`。启动前校验：node/cli 文件存在、Git Bash 预检（`runner.resolve_git_bash()`，缺失即中止）、fixture 三文件与 ground truth 可用且答案目录在仓库外、公开 manifest 不存在（已存在直接拒绝提示换 experimentId）。每个 run 使用确定性 `runId=<experimentId>-<caseId>-r<idx>`；完成后读取 stdout 提取报告、读取 audit 判污染、调用独立 scorer、扫描 secret 后发布 trace 到 `artifacts/traces/<experimentId>/<runId>.jsonl`、逐 run 更新 `.trace/local-manifest-index.json` 与 gitignored checkpoint `.trace/batch-state-<experimentId>.json`（仅本地路径与结果，不存 key/token）。全部完成后校验所有 trace 存在且 sha256 匹配、总大小 ≤50MB，原子写 `artifacts/results/<experimentId>/results.jsonl`（相同内容幂等、不同内容拒绝），再原子创建不可覆盖的 `artifacts/manifests/<experimentId>.json`，更新本地索引并输出不含本机私有路径的摘要 JSON。支持同一 checkpoint 参数一致时复用已完成 run 继续未完成批次。
+- 单元测试：
+  - `tools/eval/tests/test_report_extract.py`（新增 8 用例）：唯一块+散文、缺失/多块/坏 JSON/非报告形状、`agent_settled` 前最后 assistant 消息、settled 后伪造消息不采用、忽略坏行与其他事件。
+  - `tools/eval/tests/test_scorer.py`（新增 11 用例）：top1 严格匹配（大小写不在别名表即 0）、top3 仅前 3、三层校验各失败类型与重复 ref 计数、CRLF 归一 hash、AST 禁止 import `diag_service`/`evidence`、仓库内 ground truth 拒绝（含合成 repo root）、input hash 不符拒绝、token 累加与重复 timestamp 去重、污染 reasonCode、`score_run` 精确 11 键/无报告/污染、结果行多/少键拒绝。
+  - `tools/eval/tests/test_summarize.py`（新增 4 用例）：3 次含 1 污染的 `validRepeats=2` 与均值只算 2 次、全污染 case 标 `excluded` 不进 macro、构造 pooled≠macro 的数值断言（macro=0.75，pooled=0.8）、多 config 分组与全 excluded 的 null macro、子进程 CLI 与 `summarize()` 结果完全相等、`--check-against` 匹配/不匹配退出码、`--format table`、多/少 key 与坏 JSON 非 0 退出。
+  - `tools/eval/tests/test_wrapper.py`（新增 13 用例）：用 tmp_path 里的 fake pi（Python 脚本模拟 normal/nonjson/max_turns/long_sleep/crash/leak_trace）与 fake uvicorn（`http.server` 响应 `/health`，可 never_healthy/exit_early）覆盖：隔离性（case hash 与 fixtures 一致、config 在 case 外、prompt 与 config 无答案路径、fake 答案 env 不出现在子进程 env、子进程 cwd/session-dir 隔离）；prompt 泛化且无具体根因词；`maxTurns=2` 提前杀掉并远小于长睡；`totalTimeoutMs=1500` 约 1.5s 杀进程树；异常退出仍保留 stdout 且停服务；服务永不健康启动失败时子进程被清理；默认清理后 runDir 删除但 archive 保留 raw trace/audit/日志；leak_trace 含假 key/token 被 `publish_repo_trace` 拒绝；manifest 精确 9/12/8 键、无 `localRawTracePath`、`validRepeats` 推导、gitSha 40hex；公开 manifest 已存在拒绝覆盖且禁止 secret 字面量；本地索引按 runId merge 且保留必需 5 字段；trace secret 扫描/2MB 上限/同内容幂等与不同内容拒绝；fake 全流程 `run_experiment` 端到端产出 manifest/results/trace/local index/checkpoint 且重复 experimentId 拒绝。
+- `tools/eval/README.md`（新增）：架构文件表、CLI 参数与示例命令（`<外部私有目录>` 占位）、`maxTurns`/`totalTimeoutMs` 口径、三个分数公式、token/污染/部分失效/macro 公式、隔离与秘密保护机制、P1-off/P5/P6/P8 TTY CLI/知识层状态表、预留 `## Results` 待 P4-3 填入。
+
+关键片段（`runner.py` 主监控循环与 `scorer.py` 独立校验，节选）：
+
+```python
+termination_reason = "completed"
+while True:
+    returncode = pi_proc.poll()
+    if returncode is not None:
+        termination_reason = "completed" if returncode == 0 else "process_error"
+        break
+    with lock:
+        observed_turns = turn_count
+    if observed_turns > options.max_turns:
+        termination_reason = "max_turns"
+        terminate_process_tree(pi_proc)
+        break
+    if (time.monotonic() - started) * 1000.0 >= options.total_timeout_ms:
+        termination_reason = "total_timeout"
+        terminate_process_tree(pi_proc)
+        break
+    time.sleep(max(0.01, options.poll_interval_s))
+```
+
+```python
+def verify_evidence_ref(ref: object, reader: CaseSourceReader) -> dict[str, object]:
+    result = _plain_result()
+    ...
+    logical = canonical_logical_source(source)
+    if logical not in ALLOWED_SOURCES or logical != KIND_TO_SOURCE[kind]:
+        return result
+    lines = reader.lines(logical)
+    ...
+    result["locationExists"] = _metadata_matches(kind, locator, line)
+    if isinstance(provided, str) and SHA256_RE.match(provided):
+        result["hashMatches"] = hmac.compare_digest(line_sha256(line), provided)
+    result["verified"] = bool(
+        result["sourceAllowed"] and result["locationExists"] and result["hashMatches"]
+    )
+    return result
+```
+
+```python
+macro["meanTop1Hit"] = round(
+    sum(float(cases_summary[case_id]["meanTop1Hit"]) for case_id in included) / len(included), 6
+)
+```
+
+### 2. 为什么
+
+原问题：P4 需要在不消耗真实模型 token 的前提下可复现地测量“报告结论命中率”和“证据真实匹配率”，同时防止私有答案、API Key、caseToken 和本机临时路径进入公开产物；还需在 Windows 上稳定启动全局 pi、在模型超轮次/超时后真正杀掉进程树、并让汇总公式可被独立复算。直接让 wrapper 复用 `diag_service` 的校验代码会把评分口径绑定到运行期实现，无法证明独立复算；把答案或本机目录写进代码/文档则会造成答案与隐私泄露。
+
+方案与取舍：
+- **直接起 `node.exe + cli.js`**：Windows 下 `.workbuddy/.../pi` 是无后缀 sh 脚本，Python `Popen` 直接 exec 报 `WinError 193`，经 `.cmd` 又会多一层 `cmd.exe` 使 PID/进程树与 stdout 管道不可控。直接传 `[nodeExe, cliJs, ...]` 并经 `--session-dir` 指定会话目录，PID 干净、stdout 直连管道且保留 `ctx.sessionId`/sessionFile 语义。默认路径支持 `--node-exe`/`--cli-js` 或 `INCIDENT_NODE_EXE`/`INCIDENT_CLI_JS` 覆盖，改为集中常量而非散落硬编码。
+- **流式双线程读 stdout/stderr + 主循环限制**：若等 `communicate()` 结束再判 `maxTurns`/`totalTimeoutMs` 会无法中途截断且大输出可能撑满管道；后台线程逐行落盘并累计 `turn_end`，主线程按 0.1s 检查超限并强杀进程树，stderr 同样持续排空防死锁。`maxTurns` 统一采用“观察到 `turn_end` 数 `> maxTurns` 触发”（即第 `maxTurns+1` 个 `turn_end`），docstring 与 README 一致；时间/轮次终止仍落一条 `results.jsonl` 行（无报告 0 分），不丢样本。
+- **每次 run 隔离与两层产物分离**：每 run 独立 `runDir`、复制后校验 hash 的 `case/`、空 `scratch/`、`sessions/`，runtime config 放在 `readRoot` 之外的 `runDir` 根；公开 manifest 仅含契约 9/12/8 键与相对 trace 路径，本机原始路径只进 `.trace/local-manifest-index.json` 与 `.trace/batch-state-*.json`（均在 `.gitignore` 中）。manifest 以 `"xb"` 一次性写入并预先检查存在，避免覆盖已提交批次；中间态 checkpoint 使批次可恢复但不会提前发布 manifest。
+- **独立离线 scorer**：用纯标准库重写三层校验、line hash 归一化、metric/change 元数据匹配和 token/污染统计，不 import `diag_service.app.evidence` 或任何运行时模块（测试用 AST 强制）。先按 manifest `inputFileSha256` 校验原始 fixtures，再在评分时从仓库外 `ground_truth_dir` 读取私有答案；仓库内路径直接抛 `GroundTruthPathError`。module/causeCode 严格精确匹配，常见大小写别名按任务要求预注册在外部私有答案表中并以文件 sha256 冻结，不在仓库记录别名列表或私有文件 hash，避免变相泄露评分答案表。
+- **秘密与路径防泄漏**：API Key 由 `winreg` 读取 `HKCU\Environment`（失败回退进程 env），只在 pi 子进程 env 注入；服务子进程与 sanitize 后的 pi env 都不含答案目录 env 或 key（pi env 仅按契约带 `DEEPSEEK_API_KEY`）。公开 trace 复制前按字节扫描 `caseToken`/API Key 并限制单文件 ≤2MB、总 ≤50MB，命中即抛错拒绝发布而不是截断或伪造 hash；公开 manifest 写入前再校验禁止 `localRawTracePath`/`local-manifest-index` 字面量与 secret 值。prompt 所有 case/config 使用同一纯通用模板，只替换 caseId，避免泄题。
+- **服务生命周期与跨平台清理**：用 `sys.executable` 启动本地服务（从 `.venv/Scripts/python.exe` 调用即 venv 解释器），stdout/stderr 重定向到 `logs/service.log` 避免管道死锁；health 用标准库无代理 opener 轮询；`finally` 只对自己 `Popen` 的 PID 做 Windows `taskkill /T /F` 或 POSIX `killpg` 并 `wait`，不按进程名误杀其他 python/node。绑定冲突最多 5 次换端口重试。
+- **汇总公式**：每 case 先按非污染 run 算均值（6 位小数），macro 只对 `status=="ok"` 的 case 均值等权平均（用已舍入 case 均值再舍入 6 位，保证从汇总 JSON 可精确复算），全污染 case 明确 `excluded` 且不参与 macro；避免把所有 run 混平均导致重复次数不同的 case 权重偏移。
+- 替代方案与代价：
+  - 用 `shell=True` 或 `.cmd`/Git Bash 调 pi：省去路径拼装但引入额外 shell 进程、引号/转义问题和不可控进程树；直接 `node.exe + cli.js` 的代价是默认路径绑定本机安装位置，因此提供 `--node-exe`/`--cli-js` 和环境变量覆盖。
+  - 在 scorer 内复用 `diag_service/app/evidence.py`：少写一层校验，但违背独立实现要求且会随运行期代码变化，无法作为独立复算器；代价是两份校验逻辑需要契约测试共同对齐。
+  - 公开 trace 超限时截断或脱敏后再写：能保留更多样本，但会改变哈希与证据内容；按任务要求选择直接报错拒绝发布，代价是超限运行需要另行处理样本而非静默入库。
+  - 把本地原始路径存到公开 manifest 方便审计：违反 §8.1 `localRawTracePath` 禁令与隐私要求；改为 `.trace/` 本地索引 + checkpoint，公开侧只留相对路径。
+  - 牺牲：本轮不执行真实批次，所以 manifest `createdAt`、`gitSha`、trace 样本和 README 结果数字均待 P4-3；独立 scorer 同时兼容 `grading.acceptableCauseCodes` 与顶层 `acceptableCauseCodes` 两种私有答案布局，但不会做任何模糊子串匹配；`engine` 的 batch checkpoint 需显式同参数恢复，改变 repeats/cases 必须换 experimentId。
+
+### 3. 过程中遇到的问题
+
+1. **Windows `tasklist` 输出编码导致测试辅助 `_pid_alive()` 异常**：首次运行 `tools/eval/tests` 时 36 项中 2 项失败（`test_run_once_isolation...` 与 `test_service_start_failure...`），均在测试辅助函数 `_pid_alive()` 报 `TypeError: argument of type 'NoneType' is not iterable`；单独复现发现 `subprocess.run(["tasklist", ...], capture_output=True, text=True)` 在此环境用 UTF-8 解码中文 OEM 输出（字节 `0xd0`）失败，导致 reader 线程抛 `UnicodeDecodeError`、`stdout` 为 `None`。定位为测试桩编码问题而非 wrapper 进程清理缺陷（`outcome.service_stopped` 均可为 True）。解决：测试辅助改为二进制捕获并在 `stdout` 字节中查找 ASCII PID；重跑 36 项全过、无警告。教训：Windows 系统工具（`tasklist`/`taskkill`）输出应按字节匹配或指定本地编码，不能用默认 UTF-8 文本模式假设。
+2. **其余实现一次通过**：wrapper 进程限制/服务清理/秘密扫描、独立 scorer、汇总公式、manifest 与 CLI 复算测试首轮均通过；未编造额外故障。开发中主动收紧了 `write_public_manifest` 的写入异常处理（不再吞 `OSError`）并去掉 runner 中临时内联 `hashlib` 辅助函数，均为编码自查项而非测试失败。
+
+### 4. 验证结果
+
+- **Python eval 单测**：`.venv/Scripts/python.exe -m pytest tools/eval/tests -q` → 退出码 `0`，`36 passed in 12.00s`（覆盖 report_extract 8、scorer 11、summarize 4、wrapper 13；其中 eval 与 diag_service 联合运行时为 118 passed）。完整输出：`artifacts/raw/p4/pytest.log`。
+- **Python 诊断服务 + eval 联合回归**：`.venv/Scripts/python.exe -m pytest tools/eval/tests tools/diag_service/tests -q` → 退出码 `0`，`118 passed in 64.60s`（diag_service 既有 82 项无回归；两个 tests 目录无可同名文件/`import file mismatch` 冲突）。完整输出：`artifacts/raw/p4/pytest.log`。
+- **扩展 vitest 全量回归**：`node node_modules/vitest/dist/cli.js --run --config tools/incident-agent/vitest.config.ts` → 退出码 `0`，`Test Files 16 passed (16)`，`Tests 145 passed (145)`（本轮未改 TS 运行代码，维持 P8 基线）。完整输出：`artifacts/raw/p4/vitest.log`。
+- **根仓库检查**：`npm run check` → 退出码 `0`（install lock / p4 mutation paths / tsc coding-agent examples / tsc / pinned deps / biome `Checked 0 files` / browser smoke / p4 tsc / entry graphs / runtime deps / p4 machine paths / model type comparisons / ts imports 全通过）。完整输出：`artifacts/raw/p4/npm-check.log`。
+- **隔离与秘密验证（单测覆盖）**：fixtures 复制 hash 一致；config 位于 `case/` 外且不含假 API Key/答案路径；prompt 仅按 caseId 变化且不含 `payment-svc`/`inventory-svc`/`gateway-svc`/`pool`/`timeout`/`oom` 等提示词；`INCIDENT_GROUND_TRUTH_DIR`/`ANSWER_DIR` 不传给 pi/服务子进程；假 key 不出现在 config、pi stdout/stderr 日志、service log、raw trace、audit、manifest、results.jsonl、checkpoint 与公开 trace；含假 key/caseToken 的 trace 与 >2MB trace 被拒绝发布；已存在公开 manifest 拒绝覆盖。
+- **未做对比**：本轮未运行真实 Golden Corpus 模型批次（P4-3，需在代码 commit 后使用真实全局 pi 与 `DEEPSEEK_API_KEY` 跑 `full` 与 `p7_off` 各 case 多次重复），因此 README `## Results` 保持占位、没有真实分数；也未做 P1-off/P5/P6/P8 TTY CLI。
+
+### 5. 遗留与下一步
+
+- **P4-3 真实评测批次**：待本轮代码提交后，用新 commit SHA 作为 manifest `gitSha`，按 README 命令分别运行 `--config full` 与 `--config p7_off`（默认 `case-01,case-02,case-big` 各 3 次重复），将 `artifacts/manifests/`、`artifacts/results/`、`artifacts/traces/` 提交产物并用 `summarize_results.py` 将真实结果回填 README `## Results` 与 refactor-log。真实运行前需确认全局 `node.exe`/`cli.js` 路径（或 `--node-exe`/`--cli-js` 覆盖）、`DEEPSEEK_API_KEY` 可从 `HKCU\Environment` 读取、Git Bash 预检可用、外部私有答案目录含 `case-01/02/big.json` 且 `grading.moduleMatch`/`acceptableCauseCodes` 已预注册大小写别名并记录 sha256。
+- **分支 B 非目标/延期项**：P1-off 危险基线与 P1 安全消融因无真实容器/VM 沙箱按契约禁止并标 N/A/deferred；P5 多模型对比、P6 只读页面为可选项未做；P8 生产 `/dev/tty` confirm CLI 延期（P4 固定 `P8_COMPLETION_GATE_ENABLED=false` 不留自动任务）；P7 知识层如实标为未实现。
+- **模型级真实 smoke 待跑**：本轮 fake pi/fake service 单测覆盖了 wrapper 的全部进程/超时/清理/隔离路径与 `run_eval` 端到端产物生成，但尚未用真实全局 pi 验证 `--session-dir`、真实 extension 输出事件提取与真实模型报告在当前 wrapper 参数下的一次 smoke；建议 P4-3 先用 `--case case-01 --repeats 1 --keep-workdirs` 小步试跑检查 stdout/trace/report。
+- **独立 scorer 私有答案字段兼容**：`acceptableCauseCodes` 同时接受位于 `grading.acceptableCauseCodes` 或答案 JSON 顶层；真实私有答案文件落地时需确认布局，若需强制单一位置须同步更新 scorer 与测试（契约未定义私有答案完整 JSON 仅定义 `grading.moduleMatch` 与 `acceptableCauseCodes` 字段名）。
+- **汇总 macro 舍入口径**：当前 macro 基于已舍入到 6 位的 case 均值再舍入 6 位（便于从输出 JSON 精确复算）；若后续需要先集总未舍入均值再舍入，需同步改 `summarize_results.py` 与测试期望。
+- **checkpoint 恢复边界**：checkpoint 仅在 `config`/`params`/`cases`/`repeats` 完全一致时复用已完成 run；改变任一参数或公开 manifest 已存在必须换 `--experiment-id`，不会自动清理旧公开 trace 文件。
+
+### 6. 后续修正
+
+（暂无）
