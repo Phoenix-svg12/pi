@@ -205,6 +205,107 @@ the remaining 2 runs. A case with 0 valid runs is excluded and does not shift th
 
 ## Results
 
-Pending P4-3: this section will be filled from
-`artifacts/results/<experimentId>/results.jsonl` using `summarize_results.py` after the real
-Golden Corpus `full` and `p7_off` batches run. No evaluation numbers have been fabricated here.
+### P4-3 real Golden Corpus batches
+
+- **Code under evaluation:** commit `2c0795dc5fcbfc6371f05c0d773bf548b7180de4` (`gitSha` in both
+  manifests).
+- **Model and parameters:** provider `deepseek`, model `deepseek-flash` (`deepseek/deepseek-flash`),
+  `--thinking low`; `temperature` is not fixed because the CLI does not expose it
+  (`"temperature": "not_fixed_cli_unsupported"` in both manifests); `maxTurns=24` (the wrapper
+  terminates on the 25th observed `turn_end`), `totalTimeoutMs=300000`; `P1_ENABLED=true`,
+  `P2_ENABLED=true`, `P8_COMPLETION_GATE_ENABLED=false` in both configs, with `P7_ENABLED=true`
+  for `full` and `P7_ENABLED=false` for `p7_off`.
+- **Corpus:** 3 synthetic cases, planned repeats=3 each; actual valid/total = 9/9 per config
+  (18 runs total). Input sizes: `case-01` = 146 log / 45 metric / 2 change lines, `case-02` =
+  200 / 30 / 2, `case-big` = 400 / 40 / 1. This is a small synthetic corpus for engineering
+  validation, not a production benchmark; the numbers below do not support claims of statistical
+  significance.
+- **Private answers:** read only by the offline scorer from `<外部私有目录>` at scoring time;
+  the three files' sha256 digests were identical before and after the batches (前后私有答案 sha256
+  校验一致). The path and answer contents never enter prompts, child environments, runtime
+  configs, public artifacts, this README, or the refactor log.
+
+Reproduction commands (pass the external private directory as `<外部私有目录>`):
+
+```bash
+.venv/Scripts/python.exe tools/eval/run_eval.py \
+  --experiment-id p4-golden-full --config full \
+  --case case-01,case-02,case-big --repeats 3 \
+  --max-turns 24 --total-timeout-ms 300000 \
+  --ground-truth-dir <外部私有目录>
+
+.venv/Scripts/python.exe tools/eval/run_eval.py \
+  --experiment-id p4-golden-p7-off --config p7_off \
+  --case case-01,case-02,case-big --repeats 3 \
+  --max-turns 24 --total-timeout-ms 300000 \
+  --ground-truth-dir <外部私有目录>
+
+.venv/Scripts/python.exe tools/eval/summarize_results.py \
+  artifacts/results/p4-golden-full/results.jsonl
+.venv/Scripts/python.exe tools/eval/summarize_results.py \
+  artifacts/results/p4-golden-p7-off/results.jsonl
+```
+
+Run counts (per config; copied from `summarize_results.py` default JSON output):
+
+| config | totalRuns | invalidRuns | validRuns |
+|---|---|---|---|
+| full | 9 | 0 | 9 |
+| p7_off | 9 | 0 | 9 |
+
+Per-case and macro means (values copied verbatim from `summarize_results.py` default JSON output):
+
+| config | case | validRepeats/totalRepeats | status | meanTop1Hit | meanTop3Hit | meanEvidenceVerifiedRate | meanInputTokens | meanOutputTokens | meanLatencyMs |
+|---|---|---|---|---|---|---|---|---|---|
+| full | case-01 | 3/3 | ok | 0.0 | 0.0 | 0.938889 | 40641.666667 | 2492.0 | 13297.0 |
+| full | case-02 | 3/3 | ok | 0.0 | 0.0 | 0.966667 | 56380.666667 | 2287.333333 | 20325.333333 |
+| full | case-big | 3/3 | ok | 1.0 | 1.0 | 1.0 | 36955.666667 | 2465.0 | 13429.333333 |
+| full | macro | - | - | 0.333333 | 0.333333 | 0.968519 | 44659.333334 | 2414.777778 | 15683.888889 |
+| p7_off | case-01 | 3/3 | ok | 0.0 | 0.0 | 1.0 | 70891.666667 | 2043.0 | 11024.0 |
+| p7_off | case-02 | 3/3 | ok | 0.0 | 0.0 | 1.0 | 59581.666667 | 1856.666667 | 9109.0 |
+| p7_off | case-big | 3/3 | ok | 0.666667 | 1.0 | 1.0 | 69263.666667 | 2980.333333 | 20264.0 |
+| p7_off | macro | - | - | 0.222222 | 0.333333 | 1.0 | 66579.0 | 2293.333333 | 13465.666667 |
+
+**Interpretation (based on the real runs above, n=3 per case):** All 18 runs ended with
+`terminationReason=completed` (0 `max_turns`, 0 `total_timeout`, 0 `contaminated`; every run had
+one P1-blocked L4 `bash` call with `reasonCode=unclassified`, recorded in audit and trace, which is
+a policy block and not contamination). Turning P7 on reduced macro mean `inputTokens` from
+66579.0 to 44659.333334 (about 32.9% fewer) with slightly higher `outputTokens`
+(2414.777778 vs 2293.333333), while macro mean `latencyMs` was higher with P7 on
+(15683.888889 vs 13465.666667): `case-big` was both cheaper (36955.666667 vs 69263.666667 input
+tokens) and faster (13429.333333 vs 20264.0 ms) with P7 on, whereas `case-01`/`case-02` ran
+slower with P7 on in these repeats, so latency differences are directional only at this sample
+size. Hit rates were low overall: macro `top1Hit` was 0.333333 (`full`) vs 0.222222 (`p7_off`) and
+macro `top3Hit` was 0.333333 in both; `case-01` and `case-02` scored 0 hits in both configs
+because the model's free-text `causeCode` slugs did not match the private answers' pre-registered
+exact aliases (module matched, no fuzzy matching is performed by contract), not because of missing
+evidence. `evidenceVerifiedRate` macro was 0.968519 with P7 on vs 1.0 with P7 off: three refs in
+`full` runs failed the independent three-layer check (two locator/metadata mismatches and one
+`snippetHash` mismatch), while every ref in `p7_off` verified. P7 output truncation fired in all 9
+`full` runs (16 events total; tool counts: `log_anomaly` 8, `log_parse` 4, `log_search` 3, `read` 1);
+`case-big` had exactly one event per run (`r0 log_parse`, `r1 log_anomaly`, `r2 log_parse`, with no
+`bash` or `read` truncation in `case-big`), every event satisfied `shownLines <= 60` (observed max
+50) and `shownBytes <= 8192` (observed max 8192), and `p7_off` recorded 0 truncation events.
+
+**Cross-repo follow-up:** the committed trace batches under `artifacts/traces/p4-golden-full/` and
+`artifacts/traces/p4-golden-p7-off/` are intended to be consumed by tracecrate's T1/T2 rules in an
+external repository for supplementary validation. Those rules run outside this repository; their
+outcome is not part of the numbers above.
+
+### Non-contract diagnostic note (module-only matching)
+
+This note is a **non-contract, supplementary diagnostic** intended only to explain the contract
+`top1Hit` numbers. It does not change the scorer, manifest, or `results.jsonl`; contract scoring
+remains strict exact matching on both `module` and `causeCode`. A read-only check of the 18
+archived runs shows that `candidates[0].module` is in each case's module match set in **9/9 runs
+(100%) in each config (3/3 per case)**, identical across `full` and `p7_off`. The low contract
+`top1Hit` therefore comes from `causeCode`: the model produced free-text labels such as
+`CONFIG_HIKARI_MAX_POOL_SIZE_REDUCED`, `DB_POOL_EXHAUSTED_FROM_CONFIG_CHANGE`, `LOCK_CONTENTION`,
+and `DB_LOCK_CONTENTION`. These describe the right mechanism but are not in the private answers'
+pre-registered exact `acceptableCauseCodes` vocabulary; the contract requires exact matching with
+no fuzzy or substring matching, so they score 0. This is the known sensitivity of open-vocabulary
+labels under strict scoring, not missing evidence (`evidenceVerifiedRate` means are 0.968519 and
+1.0). On `case-big`, `top1Hit` is 1.0 for `full` and 0.6667 for `p7_off` (one `p7_off` run wrote
+`MEMORY_REGRESSION_PREFETCH_BATCH` instead of an OOM label), which directionally hints that
+context truncation may reduce label drift on long logs, but with only 3 runs per cell this is not a
+statistical-significance claim.

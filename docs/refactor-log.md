@@ -833,3 +833,85 @@ macro["meanTop1Hit"] = round(
 ### 6. 后续修正
 
 （暂无）
+
+## P4-3 — 真实 Golden Corpus 评测批次
+
+前置：基于已提交的 P4 代码 commit `2c0795dc5fcbfc6371f05c0d773bf548b7180de4`（当前 HEAD）；未修改 `tools/eval/`、`tools/incident-agent/`、服务端或契约代码（真实运行未暴露阻塞 bug）；本次提交只包含公开评测产物、README 结果回填与本节日志。
+
+### 1. 改了什么
+
+- 新增公开产物（不可覆盖写入，全部来自真实运行）：
+  - `artifacts/manifests/p4-golden-full.json`、`artifacts/manifests/p4-golden-p7-off.json`：9 键 manifest，`gitSha = 2c0795dc5fcbfc6371f05c0d773bf548b7180de4`，12 键 params（`temperature="not_fixed_cli_unsupported"`、`p1Enabled=true`、`p8CompletionGateDisabled=true`、`maxTurns=24`、`totalTimeoutMs=300000`；`p7Enabled` 分别为 `true`/`false`），每个 run entry 精确 8 键且无 `localRawTracePath`。
+  - `artifacts/results/p4-golden-full/results.jsonl`、`artifacts/results/p4-golden-p7-off/results.jsonl`：各 9 行，每行精确 11 键。
+  - `artifacts/traces/p4-golden-full/*.jsonl`（9 个）、`artifacts/traces/p4-golden-p7-off/*.jsonl`（9 个）：共 18 个文件、339,495 字节；每条记录精确 15 个终态字段、`seq` 从 1 连续递增、无 `eventId`、无 `uncertain` 状态，状态仅 `ok`/`blocked`。
+- 修改 `tools/eval/README.md`：填写 `## Results`（commit/模型/参数/合成语料规模、两批复现命令、逐位取自 `summarize_results.py` 的汇总表、P7 截断观察、诚实解读、tracecrate 跨仓库 T1/T2 说明）。
+- 修改 `docs/refactor-log.md`：追加本节。
+- 仅本地（gitignored，未提交）：`artifacts/raw/p4/`（preflight 脚本与 summary、两批 stdout/stderr 日志 `run-full.out.log`/`run-p7-off.out.log`、`summary-full.json`/`summary-p7-off.json`、`verify_artifacts.py` 与 `verify-report.json`、最终 pytest/vitest/npm-check 日志）与 `.trace/`（两批 checkpoint、`local-manifest-index.json` 18 条记录、本地归档原始 trace/audit/stdout/stderr）。
+
+关键片段（manifest params，节选）：
+
+```json
+"params": {
+  "provider": "deepseek",
+  "model": "deepseek-flash",
+  "thinking": "low",
+  "temperature": "not_fixed_cli_unsupported",
+  "maxTurns": 24,
+  "totalTimeoutMs": 300000,
+  "p1Enabled": true,
+  "p2Enabled": true,
+  "p7Enabled": true,
+  "p8TaskStateEnabled": true,
+  "p3RetryEnabled": true,
+  "p3CircuitBreakerEnabled": true
+}
+```
+
+（p7-off manifest 仅 `p7Enabled=false`，其余一致。）
+
+### 2. 为什么
+
+原问题：P4 代码（P4-1/P4-2）只有 fake pi/fake service 单测，未验证真实全局 pi + 真实模型 + 真实诊断服务在一轮完整 case 上的集成，也没有可复算的 Golden Corpus 真实数字；且 `full` 与 `p7_off` 需要单因子对照（两组都开 P1/P2、只关 P7）才能观察 P7 上下文工程的 token/延迟/截断影响。
+
+方案与取舍：
+- **先单跑真实 preflight 再跑正式批**：直接用真实 `runner.run_once` 跑一次 `case-01`，在写任何公开 manifest/results 之前验证 exit code、终止原因、服务清理、stdout JSONL 可解析性、`agent_settled`、15 字段 trace 契约与报告提取；避免正式批中途暴露集成问题导致半成品公开目录。代价是多花一次模型调用（约 38s）。
+- **两批串行、独立 experimentId、后台执行**：`p4-golden-full` 完成后才启动 `p4-golden-p7-off`，各自 checkpoint 与不可覆盖 manifest；批次间不共享缓存与 caseToken。代价是总墙钟时长约为两批之和，但避免了并发端口/API 干扰且进度可观测。
+- **不改代码/不改私有答案**：真实运行未暴露阻塞 bug；preflight 暴露的 `top1Hit=0` 经核对是模型自由文本 `causeCode` 不在私有答案预注册精确别名表中的评分观测，属契约规定的严格精确匹配（无模糊匹配），不是代码缺陷，私有答案 sha256 已冻结，故不改 scorer 也不改答案。若为了拉高命中而放宽匹配会破坏“独立 scorer 精确匹配、别名在私有答案预注册”的既定口径；代价是当前小语料下 `case-01`/`case-02` 命中共为 0，只能如实报告。
+- **只提交公开小体积脱敏 trace 与汇总结果，本地原始路径/日志留在 `.trace/` 与 `artifacts/raw/`**：保持公开仓库可复算且不含本机路径/密钥；代价是面试官 clone 后看不到 pi 完整 stdout/stderr，只能看到 manifest/results/trace 与复现命令。
+
+### 3. 过程中遇到的问题
+
+1. **preflight `top1Hit=0` 但 `evidenceVerifiedRate=1.0`**：现象——真实 preflight 全结构检查通过，报告 top1 `module` 命中白名单但 `causeCode` 得分 0；定位——不打印答案内容，仅在内存中检查 `module in grading.moduleMatch` 与 `causeCode in acceptableCauseCodes`，确认 module 为真、causeCode 为假；根因——scorer 按契约对 `module`/`causeCode` 做严格精确字符串匹配，不注册大小写/同义词别名，模型输出的是自拟自由文本 slug；解决——不改设计、不改 scorer、不改私有答案（冻结），正式批按原样运行并在 README/日志中如实记录命中偏低及原因；教训——Golden Corpus 的 hit 指标依赖私有答案里预注册的 `causeCode` 别名集合，后续若新增语料应先把稳定别名注册进私有答案再冻结 sha256。
+2. **每 run 恰好一次 L4 `bash` 拦截**：现象——两批各 9 个 run 的 `policy-audit.jsonl` 各有 1 条 `blocked=true, reasonCode=unclassified`，且工具均为 `bash`；定位——对照 trace 终态记录与 audit，模型在被拦截后换用允许工具继续并最终产出报告；根因——P1 对未在白名单内的 bash 命令按 L4 fail-closed 拒绝；解决——无需修复，这是策略按设计生效；同时确认 `unclassified` 不在污染 reasonCode 集合，`contaminated` 仍为 false；教训——审计与 trace 的 blocked 计数需与 P1 语义对齐，不能把策略拦截误算成污染。
+3. **未出现阻塞 bug**：preflight 与两批正式批次均一次跑通（exit 0），未修改任何运行代码；未编造额外故障。
+
+### 4. 验证结果
+
+- **Preflight（真实 `runner.run_once`，仅本地）**：`.venv/Scripts/python.exe artifacts/raw/p4/preflight_real.py` → `exit_code=0`、`termination_reason=completed`、`service_stopped=true`、7 turns、37887 ms、stdout 2420 个事件全部可解析且含 `agent_settled`、raw trace 13 条记录（15 字段、`seq` 1..13）、`report_extract` 状态 `ok`、top1 module 命中但 causeCode 未命中严格别名表（`top1Hit=0`、`evidenceVerifiedRate=1.0`）；preflight 未写公开产物，专属临时目录已 `rmtree` 清理。完整输出：`artifacts/raw/p4/preflight-summary.json`。
+- **批次 A（full）**：`.venv/Scripts/python.exe tools/eval/run_eval.py --experiment-id p4-golden-full --config full --case case-01,case-02,case-big --repeats 3 --max-turns 24 --total-timeout-ms 300000 --ground-truth-dir <外部私有目录>` → exit 0；9/9 run `termination=completed`（0 `max_turns`、0 `total_timeout`、0 `process_error`），0 `contaminated`；墙钟约 152.4 s；日志 `artifacts/raw/p4/run-full.out.log`。
+- **批次 B（p7_off，P1/P2 保持开启、仅 P7 关闭）**：同参数仅 `--experiment-id p4-golden-p7-off --config p7_off` → exit 0；9/9 run `termination=completed`，0 `contaminated`；墙钟约 132.6 s；日志 `artifacts/raw/p4/run-p7-off.out.log`。
+- **汇总与复算**：`.venv/Scripts/python.exe tools/eval/summarize_results.py artifacts/results/p4-golden-full/results.jsonl` → 保存 `artifacts/raw/p4/summary-full.json`；`.../p4-golden-p7-off/results.jsonl` → `summary-p7-off.json`；两者 `--check-against` 均退出 0。
+  - 全局：两批各 `totalRuns=9 / invalidRuns=0 / validRuns=9`。
+  - full per-case：`case-01` top1=0.0 top3=0.0 ev=0.938889 in=40641.666667 out=2492.0 ms=13297.0；`case-02` 0.0/0.0/0.966667/56380.666667/2287.333333/20325.333333；`case-big` 1.0/1.0/1.0/36955.666667/2465.0/13429.333333；macro 0.333333/0.333333/0.968519/44659.333334/2414.777778/15683.888889。
+  - p7_off per-case：`case-01` 0.0/0.0/1.0/70891.666667/2043.0/11024.0；`case-02` 0.0/0.0/1.0/59581.666667/1856.666667/9109.0；`case-big` 0.666667/1.0/1.0/69263.666667/2980.333333/20264.0；macro 0.222222/0.333333/1.0/66579.0/2293.333333/13465.666667。
+  - 对比：full 相对 p7_off macro 输入 token 降低 32.92%，输出 token 高 5.30%，macro 延迟高 16.47%（`case-big` 输入 token 降 46.64%、延迟降 33.73%；`case-01`/`case-02` 延迟分别高 20.62%/123.13%）；样本仅每 case 3 次，延迟差异只作方向性观察，不作统计显著性宣称。
+- **P1 审计/终态**：两批 `contaminated=0`，`read_outside_root`/`sensitive_file`/`answer_path` 均 0 次；每批各 9 条 blocked `unclassified`（均为 bash L4），allowed 分别为 58/65 条；trace 终态计数一致（full：58 ok + 9 blocked = 67 条；p7_off：65 ok + 9 blocked = 74 条）。
+- **P7 截断（full）**：9/9 run 至少触发一次，共 16 条 `"source":"incident-p7","event":"truncated"`；工具分布 `log_anomaly` 8、`log_parse` 4、`log_search` 3、`read` 1；`case-big` 3 个 run 各 1 条（r0 `log_parse`、r1 `log_anomaly`、r2 `log_parse`；`bash`/`read` 在 case-big 均 0 次）；所有事件 `shownLines <= 60`（最大 50）、`shownBytes <= 8192`（最大 8192）；`grep_limit_clamped` 0 次；p7_off 为 0 条截断事件。
+- **证据三层校验分层统计**：full 仅 3 个 ref 失败（`case-01-r0` locator/metadata 1 个、`case-01-r1` snippetHash 1 个、`case-02-r2` locator/metadata 1 个），无 source 越界；p7_off 全部 ref 通过。
+- **非契约诊断观察（module-only 核对）**：只读遍历 18 个本地归档 run 的 pi stdout 报告，用 `report_extract` 提取报告并对照私有答案的 `grading.moduleMatch`（不输出答案词表、不改 scorer/manifest/results.jsonl）计算 `candidates[0].module` 命中数：`p4-golden-full` 与 `p4-golden-p7-off` 均为 9/9（每个 case 均 3/3）。即 `top1Hit` 偏低来自模型自拟自由文本 `causeCode` 未命中私有答案预注册的精确 `acceptableCauseCodes` 词表（契约要求精确匹配、无模糊/包含匹配），而非模块定位错误或证据缺失；`case-big` 上 `p7_off` 有 1 次写出 `MEMORY_REGRESSION_PREFETCH_BATCH` 而非 OOM 标签（`top1Hit` 0.6667 vs full 1.0），仅作方向性观察，3 次/格不足以宣称统计显著。
+- **产物契约与秘密扫描**：`artifacts/raw/p4/verify_artifacts.py` → `allChecksPassed=true`（`failures=[]`）：manifest 9/12/8 键、runId 18 个一一对应、`gitSha` 等于 HEAD、results 11 键与 contaminated 一致、18 个 trace 存在且非空/15 字段/seq 连续/无 eventId/无 uncertain/单文件 ≤2MB/总计 339,495 B ≤50MB/sha256 与 manifest 一致；公开 22 个文件扫描无真实 API Key、无 caseToken（发布时逐 run 精确扫描 + 事后无 32-hex token 形态）、无外部私有答案目录名片段、无 `localRawTracePath`/`local-manifest-index` 字面量、无本机盘符/用户目录绝对路径；`.trace/local-manifest-index.json` 含 18 个 runId 且必需 5 字段齐全、18 个 `localRawTracePath` 文件均存在。完整报告：`artifacts/raw/p4/verify-report.json`。
+- **私有答案 sha256**：开跑前与全部跑完后分别计算 3 个私有答案文件 sha256，均与初始期望一致（前后私有答案 sha256 校验一致；数值不入公开文档）。
+- **回归**：`.venv/Scripts/python.exe -m pytest tools/eval/tests -q` → `36 passed in 11.88s`；`node node_modules/vitest/dist/cli.js --run --config tools/incident-agent/vitest.config.ts` → `Test Files 16 passed (16)`、`Tests 145 passed (145)`；`npm run check` → exit 0。完整输出：`artifacts/raw/p4/final-pytest.log`、`final-vitest.log`、`final-npm-check.log`。
+- **未做对比**：未做 P1-off 基线（分支 B 禁止，需真实容器/VM 沙箱，N/A）；未做 P5 多模型对比（可选未做）；未做 P6 页面与 P8 生产 `/dev/tty` confirm CLI（延期/N/A）；未做更大样本或重复更多次以支撑统计显著性。
+
+### 5. 遗留与下一步
+
+- **结果统计功效有限**：每 case 仅 3 次重复、3 个合成案例，不能支撑显著性结论；`case-01`/`case-02` 命中为 0 主要受 `causeCode` 严格别名表覆盖影响，后续若需要提高语料区分度，应在私有答案侧预注册稳定别名后再冻结新版本（不得修改现有已冻结答案）。
+- **P7-on/off 延迟差异不稳定**：full 的 macro 延迟高于 p7_off，但 case-big 相反；仅凭 3 次重复无法区分模型延迟波动与 P7 自身开销，需更多重复或受控延迟测量。
+- **tracecrate 跨仓库验证**：本批提交的 18 个公开 trace 将在外部仓库供 tracecrate 的 T1/T2 规则消费补充验证，结果不在本仓库统计内。
+- **分支 B 非目标/延期项**：P1-off 危险基线与 P1 安全消融 N/A（无真实容器/VM 沙箱）；P5 多模型对比未做（可选）；P6 只读结果页 N/A（未实现）；P8 生产 `/dev/tty` confirm CLI 延期（P4 固定 `P8_COMPLETION_GATE_ENABLED=false`、不留自动任务）；P7 知识层未实现（无知识来源/检索工具）。
+- **本地原始日志与归档**：保留在 gitignored `artifacts/raw/p4/` 与本地工作根 `raw-archive/`（由 `.trace/local-manifest-index.json` 索引），未随公开提交；清理或迁移环境时需保留这些本地文件以维持 `localRawTracePath` 可追溯。
+
+### 6. 后续修正
+
+（暂无）
