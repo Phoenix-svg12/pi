@@ -15,8 +15,9 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 
 from .api_report import router as report_router
+from .api_tasks import router as tasks_router
 from .config import ConfigError, ServiceConfig, config_port, load_config
-from .db import Database
+from .db import Database, TaskDatabase
 from .diag import router as diag_router
 from .errors import (
     ApiError,
@@ -24,6 +25,7 @@ from .errors import (
     request_validation_handler,
     unexpected_error_handler,
 )
+from .tasks import TaskService
 
 logger = logging.getLogger("diag_service")
 
@@ -35,6 +37,15 @@ def create_app(config: ServiceConfig | str | Path) -> FastAPI:
     app = FastAPI(title="Incident Diagnostic Service", version="1.0.0")
     app.state.config = config
     app.state.db = Database(config.parse_db_path)
+    # TaskDatabase is created lazily only when P8 task state is enabled: disabled services must
+    # answer every task API with 403 + 4011 without creating or touching any task DB file.
+    if config.features.p8_task_state_enabled:
+        task_db = TaskDatabase(config.task_db_path or config.parse_db_path)
+        app.state.task_db = task_db
+        app.state.task_service = TaskService(task_db, config.allowed_root, task_state_enabled=True)
+    else:
+        app.state.task_db = None
+        app.state.task_service = TaskService(None, config.allowed_root, task_state_enabled=False)
 
     app.add_exception_handler(ApiError, api_error_handler)
     app.add_exception_handler(RequestValidationError, request_validation_handler)
@@ -77,6 +88,7 @@ def create_app(config: ServiceConfig | str | Path) -> FastAPI:
 
     app.include_router(diag_router)
     app.include_router(report_router)
+    app.include_router(tasks_router)
     return app
 
 

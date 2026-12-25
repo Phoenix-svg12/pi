@@ -20,8 +20,9 @@ import { truncateToolResult } from "./context/truncate.ts";
 import { buildArgsSummary, createAuditWriter, type AuditWriter } from "./policy/audit.ts";
 import { requestL3Approval } from "./policy/approval.ts";
 import { classifyToolCall, createToolClassificationContext, type ToolClassificationContext } from "./policy/builtin.ts";
-import { createReportVerifier } from "./report/capture.ts";
+import { createReportVerifier, extractReportFromAssistantText } from "./report/capture.ts";
 import { createDiagnosticClient, type DiagnosticClient } from "./service/client.ts";
+import { ensureTaskAndSubmitForReview } from "./tasks/client.ts";
 import { registerDiagnosticTools } from "./tools/diagnostic.ts";
 import { setMarker } from "./trace/markers.ts";
 import { createTerminalExporter, type TerminalExporter } from "./trace/terminal.ts";
@@ -35,6 +36,8 @@ interface PolicyRuntime {
 	trace: TerminalExporter;
 	registry: EvidenceRegistry;
 	sessionId: string;
+	latestReport: Record<string, unknown> | undefined;
+	p8Submitted: boolean;
 }
 
 type ExtensionState =
@@ -44,12 +47,20 @@ type ExtensionState =
 
 const POLICY_LOG_SOURCE = "incident-p1";
 const P7_LOG_SOURCE = "incident-p7";
+const P8_LOG_SOURCE = "incident-p8";
 
 function sessionIdOf(ctx: ExtensionContext): string | undefined {
 	const manager = ctx.sessionManager as { getSessionId?: () => string } | undefined;
 	if (!manager || typeof manager.getSessionId !== "function") return undefined;
 	const id = manager.getSessionId();
 	return typeof id === "string" && id.length > 0 ? id : undefined;
+}
+
+function sessionFileOf(ctx: ExtensionContext): string | undefined {
+	const manager = ctx.sessionManager as { getSessionFile?: () => string | undefined } | undefined;
+	if (!manager || typeof manager.getSessionFile !== "function") return undefined;
+	const file = manager.getSessionFile();
+	return typeof file === "string" && file.length > 0 ? file : undefined;
 }
 
 function logPolicy(record: Record<string, unknown>): void {
@@ -65,6 +76,14 @@ function logP7(record: Record<string, unknown>): void {
 		process.stderr.write(`${JSON.stringify({ source: P7_LOG_SOURCE, ...record })}\n`);
 	} catch {
 		// stderr may be closed during shutdown; context decisions do not depend on logging.
+	}
+}
+
+function logP8(record: Record<string, unknown>): void {
+	try {
+		process.stderr.write(`${JSON.stringify({ source: P8_LOG_SOURCE, ...record })}\n`);
+	} catch {
+		// stderr may be closed during shutdown; task submission does not depend on logging.
 	}
 }
 
@@ -143,6 +162,58 @@ export default function incidentAgentExtension(pi: ExtensionAPI): void {
 
 	pi.on("message_end", async (event) => reportVerifier.handleMessageEnd(event));
 
+	// Registered after P2: pi passes the message rewritten by earlier message_end handlers to later ones,
+	// so this record always reflects the final report after P2 processing (no extra HTTP here).
+	pi.on("message_end", (event) => {
+		if (state.kind !== "ready") return;
+		const message = event.message;
+		if (message.role !== "assistant") return;
+		if (message.content.some((block) => block.type === "toolCall")) return;
+		const textParts: string[] = [];
+		for (const block of message.content) {
+			if (block.type === "text" && block.text.length > 0) textParts.push(block.text);
+		}
+		if (textParts.length === 0) return;
+		const extraction = extractReportFromAssistantText(textParts.join("\n"));
+		if (extraction.kind === "ok") state.runtime.latestReport = extraction.report;
+	});
+
+	pi.on("agent_settled", async (_event, ctx) => {
+		if (state.kind !== "ready") return;
+		const runtime = state.runtime;
+		const config = runtime.config;
+		if (!config.features.P8_COMPLETION_GATE_ENABLED || !config.features.P8_TASK_STATE_ENABLED) return;
+		if (runtime.p8Submitted) return;
+		const report = runtime.latestReport;
+		if (report === undefined) return;
+		runtime.p8Submitted = true;
+		const sessionId = sessionIdOf(ctx) ?? runtime.sessionId;
+		const sessionFile = sessionFileOf(ctx);
+		try {
+			const outcome = await ensureTaskAndSubmitForReview(
+				{
+					baseUrl: config.diagnostic.baseUrl,
+					caseToken: config.diagnostic.caseToken,
+					timeoutMs: config.diagnostic.timeoutMs,
+					runId: config.runId,
+					caseId: config.caseId,
+					sessionId,
+					...(sessionFile !== undefined ? { sessionFile } : {}),
+					features: config.features,
+				},
+				report,
+				{ writeLog: logP8 },
+			);
+			logP8({
+				event: "submit_for_review_result",
+				submitted: outcome.submitted,
+				...(outcome.submitted ? { state: outcome.state } : { reason: outcome.reason }),
+			});
+		} catch (error) {
+			logP8({ event: "submit_for_review_failed", errorKind: describeError(error) });
+		}
+	});
+
 	pi.on("tool_result", (event) => {
 		if (state.kind !== "ready") return;
 		const runtime = state.runtime;
@@ -212,6 +283,8 @@ export default function incidentAgentExtension(pi: ExtensionAPI): void {
 				trace,
 				registry: createEvidenceRegistry(),
 				sessionId: sessionIdOf(ctx) ?? "unknown-session",
+				latestReport: undefined,
+				p8Submitted: false,
 			},
 		};
 		logPolicy({

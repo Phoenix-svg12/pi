@@ -26,3 +26,35 @@ class ReportVerifyRequest(BaseModel):
     caseToken: StrictStr = Field(min_length=1)
     runId: StrictStr = Field(min_length=1)
     report: dict[str, Any]
+
+
+class TaskCreateRequest(BaseModel):
+    """P8 POST /tasks body: creates a running task, idempotent on runId with identical metadata."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    caseToken: StrictStr = Field(min_length=1)
+    taskId: StrictStr | None = Field(default=None, min_length=1)
+    runId: StrictStr = Field(min_length=1)
+    caseId: StrictStr = Field(min_length=1)
+    sessionId: StrictStr | None = Field(default=None, min_length=1)
+    sessionFile: StrictStr | None = Field(default=None, min_length=1)
+
+
+class TaskSubmitRequest(BaseModel):
+    """P8 POST /tasks/{taskId}/submit-for-review body; report shape is validated separately."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    caseToken: StrictStr = Field(min_length=1)
+    report: dict[str, Any]
+
+
+class TaskResumeRequest(BaseModel):
+    """P8 POST /tasks/{taskId}/resume body; sessionFile is accepted but never overwrites the original."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    caseToken: StrictStr = Field(min_length=1)
+    sessionId: StrictStr | None = Field(default=None, min_length=1)
+    sessionFile: StrictStr | None = Field(default=None, min_length=1)

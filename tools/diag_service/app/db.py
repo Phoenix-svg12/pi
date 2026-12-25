@@ -1,4 +1,4 @@
-"""SQLite storage for parsed records, business dedup batches, and parse idempotency."""
+"""SQLite storage for parsed records, business dedup batches, parse idempotency, and P8 tasks."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
 
-_SCHEMA = """
+_PARSE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS parse_idempotency (
     case_token TEXT NOT NULL,
     idempotency_key TEXT NOT NULL,
@@ -50,15 +50,38 @@ CREATE INDEX IF NOT EXISTS idx_parsed_records_batch
     ON parsed_records(run_id, case_token, canonical_path, options_hash);
 """
 
+# P8 task table: column names stay camelCase because contracts.md section 7.2 defines them verbatim.
+_TASK_SCHEMA = """
+CREATE TABLE IF NOT EXISTS tasks (
+    taskId TEXT PRIMARY KEY,
+    runId TEXT NOT NULL UNIQUE,
+    caseId TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (
+        state IN ('running', 'awaiting_confirm', 'completed', 'failed', 'interrupted')
+    ),
+    sessionId TEXT,
+    sessionFile TEXT,
+    reportJson TEXT,
+    verificationJson TEXT,
+    createdAt INTEGER NOT NULL,
+    updatedAt INTEGER NOT NULL,
+    confirmedAt INTEGER,
+    confirmedBy TEXT,
+    confirmationNote TEXT,
+    confirmationSource TEXT CHECK (
+        confirmationSource IS NULL OR confirmationSource IN ('tty', 'test', 'api')
+    )
+);
+"""
 
-class Database:
-    """Per-service SQLite store with serialized write transactions."""
+
+class _SqliteStore:
+    """Shared per-store SQLite connection handling with serialized write transactions."""
 
     def __init__(self, path: Path) -> None:
         self.path = path
         self._lock = threading.Lock()
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._init_schema()
 
     def _connect(self) -> sqlite3.Connection:
         connection = sqlite3.connect(self.path, timeout=10.0, isolation_level=None)
@@ -66,13 +89,6 @@ class Database:
         connection.execute("PRAGMA journal_mode=WAL")
         connection.execute("PRAGMA synchronous=NORMAL")
         return connection
-
-    def _init_schema(self) -> None:
-        connection = self._connect()
-        try:
-            connection.executescript(_SCHEMA)
-        finally:
-            connection.close()
 
     @contextmanager
     def locked_connection(self) -> Iterator[sqlite3.Connection]:
@@ -83,3 +99,33 @@ class Database:
                 yield connection
             finally:
                 connection.close()
+
+
+class Database(_SqliteStore):
+    """Per-service SQLite store for P3a parse records, dedup batches, and idempotency."""
+
+    def __init__(self, path: Path) -> None:
+        super().__init__(path)
+        self._init_schema()
+
+    def _init_schema(self) -> None:
+        connection = self._connect()
+        try:
+            connection.executescript(_PARSE_SCHEMA)
+        finally:
+            connection.close()
+
+
+class TaskDatabase(_SqliteStore):
+    """Separate P8 task store so task state never shares P3a parse table logic."""
+
+    def __init__(self, path: Path) -> None:
+        super().__init__(path)
+        self._init_schema()
+
+    def _init_schema(self) -> None:
+        connection = self._connect()
+        try:
+            connection.executescript(_TASK_SCHEMA)
+        finally:
+            connection.close()

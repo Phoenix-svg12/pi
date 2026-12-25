@@ -586,3 +586,122 @@ const fallback = normalizeReportLocal(report, true).report; // 全 unchecked，�
 ### 6. 后续修正
 
 （暂无）
+
+## P8 — 最小任务状态与完成门禁（P8-1 + P8-2）
+
+日期：2026-12-25
+分支：`feat/incident-triage`
+范围：`tools/diag_service/`（P8 任务存储/状态机/门禁/HTTP 适配器/测试）与 `tools/incident-agent/`（任务提交客户端/扩展门禁钩子/测试/本地服务冒烟脚本）。未修改 `docs/contracts.md`（沿用 `schemaVersion=1` 与 §7.2 字段/状态转换/接口语义；`4010`/`4011`/`4012` 是本仓库 P8 HTTP 适配器内部错误映射，已在 `tasks.py` / `api_tasks.py` docstring 写明，不改契约文件）。人工确认 TTY CLI 按 §7.2 非目标延期，不注册 `confirm` 模型工具、不暴露 `confirm` HTTP 路由。
+
+### 1. 改了什么
+
+- Python P8-1 任务存储/状态机：
+  - `tools/diag_service/app/db.py`：抽出共享 `_SqliteStore`（连接/WAL/线程锁/`locked_connection`），保留 `Database`（P3a parse 表不变）并新增独立 `TaskDatabase` 与 `tasks` 表；列名严格使用契约 §7.2 的 camelCase 标识符：`taskId` PK、`runId` UNIQUE、`caseId`、`state` CHECK 五值枚举、`sessionId`、`sessionFile`、`reportJson`、`verificationJson`、`createdAt`、`updatedAt`、`confirmedAt`、`confirmedBy`、`confirmationNote`、`confirmationSource` CHECK `tty|test|api`。
+  - `tools/diag_service/app/tasks.py`（新增）：`TaskError`（携带 HTTP 映射与结构化 payload）、`TaskService` 及契约别名 `createTask/getTask/transitionTask/submitForReview/canCompleteTask/confirmCompletion/heartbeatScan/resumeTask`。
+    - `create_task`：默认 `running`，`createdAt=updatedAt=now`，确认字段 NULL；同 `runId` 同元数据幂等返回已有行，`caseId/taskId/sessionId/sessionFile` 冲突返回 409+4010 `conflict`。
+    - `transition_task`：只允许 `running -> failed/interrupted`；任何路径请求 `next_state="completed"`、`running -> awaiting_confirm`、`interrupted/failed -> running`、`awaiting_confirm` 任意转换都拒绝且不改 `updatedAt`/原状态；`completed` 终态对 transition/submit/resume/confirm 全部拒绝。
+    - `submit_for_review`：只从 `running` 进入；**从不读取 `P2_ENABLED`**，直接用 `validate_report` + `rewrite_report(enabled=False, allowed_root=...)` 的 `VerificationContext` 与 `has_verifiable_evidence(candidates[0], allowed_root)` 做真实三层校验；通过才写 `reportJson`/`verificationJson` 并转 `awaiting_confirm`；失败返回 409+4010 `gate_rejected` + `failedRefs`，状态保持 `running`、报告/校验字段保持 NULL。
+    - `can_complete_task`（async）：纯谓词，仅 `state=="awaiting_confirm"`、`verificationContext.mainRootCauseVerified===true`、`reportJson.candidates[0]` 通过 P2 校验时返回 True；不写库、不改变状态。
+    - `confirm_completion`（async）：只接受 `awaiting_confirm`；`humanApproval` 只允许 `{note?: string}`，含 `confirmedAt`/`confirmedBy` 等额外键直接 400+4001；同步/异步注入 `confirmationProvider`（bool 或带 `approved`/可选 `confirmedBy` 的对象），False/None/异常都拒绝且状态不变；通过后由服务端生成 `confirmedAt=updatedAt=clock()`，写 `confirmedBy`（provider 返回 > `confirmed_by` 参数 > `confirmationSource` 回退）、`confirmationNote`、`confirmationSource`（测试默认 `test`）。
+    - `heartbeat_scan`：`P8_TASK_STATE_ENABLED=false` 直接返回 `{"transitioned":0,"disabled":true}` 不碰 DB；SQL 只 `SELECT ... WHERE state = 'running'`，`nowMs - updatedAt > staleAfterMs` 的行改 `interrupted` 并更新 `updatedAt`；`awaiting_confirm` 永不触碰。
+    - `resume_task`：仅 `interrupted/failed -> running`；`runId` 冲突显式 409+4010 `conflict`；`sessionId` 可替换（未传保留）；`sessionFile` 忽略上下文新值，保持创建时原值；`completed` 拒绝且不变。
+    - `P8_TASK_STATE_ENABLED=false`：所有任务读写接口先抛 403+4011 `{"error":{"code":4011,"message":"P8 task state disabled","disabled":true}}`，无任何 DB 访问；`can_complete_task` 返回 False。
+  - `tools/diag_service/app/evidence.py`：把 `/report/verify` 的报告形状校验提取为共享纯函数 `validate_report`；`api_report.py` 改为调用它（行为不变）。
+  - `tools/diag_service/app/models.py`：新增 `TaskCreateRequest` / `TaskSubmitRequest` / `TaskResumeRequest`，全部 `extra="forbid"`，字符串字段 `StrictStr(min_length=1)`。
+  - `tools/diag_service/app/api_tasks.py`（新增）：三个 `AuthFirstRoute` 端点 `POST /tasks`、`POST /tasks/{taskId}/submit-for-review`、`POST /tasks/{taskId}/resume`；成功返回 `{schemaVersion:1, task}`；错误映射固定为 401+4003、400+4001、409+4010（`reason` = `gate_rejected`/`invalid_state`/`conflict`，带 `state`）、404+4012、403+4011（`disabled:true`）；**没有 `/confirm` 路由**。`P8_COMPLETION_GATE_ENABLED` 不在此检查，仅由扩展 gate 控制是否发请求（分工见 §2/§4）。
+  - `tools/diag_service/app/main.py`：仅当 `P8_TASK_STATE_ENABLED=true` 时创建 `TaskDatabase(config.task_db_path or config.parse_db_path)` 并初始化 `TaskService`；否则 `task_db=None`、`TaskService(..., task_state_enabled=False)`，不创建任务 DB 文件；挂载 `tasks_router`。
+  - `tools/diag_service/tests/task_support.py`（新增共享测试夹具）、`tests/test_tasks.py`（新增 8 用例：创建/幂等/冲突、五态转换与 completed 终态、门禁失败留 running、成功提交与 canCompleteTask、确认 provider 三路径与服务器时间戳、心跳 awaiting_confirm 免疫、resume 不可变字段、disabled 无写入）、`tests/test_tasks_api.py`（新增 6 用例：响应契约/幂等/冲突、auth 优先与 extra forbid、gate 拒绝/通过/无 confirm 路由、resume HTTP、disabled 403+4011 且不创建任务 DB、P2_ENABLED=false 下门禁仍真校验）。
+- TS P8-2 扩展门禁钩子：
+  - `tools/incident-agent/src/tasks/client.ts`（新增）：独立 `fetch` + 每次请求新建 `AbortController` 超时（`config.diagnostic.timeoutMs`，单次不重试、不共享 P3b 熔断器）；`ensureTaskAndSubmitForReview` 入口先检查两个 P8 flag，任一为 false 直接返回 `{submitted:false, reason:...}` 且零 HTTP；先 `POST /tasks`（逐字段构造 `{caseToken, taskId:"task-"+runId, runId, caseId, sessionId?, sessionFile?}`，不展开 `...params`、不把 token 放 URL），再 `POST /tasks/{taskId}/submit-for-review`（`{caseToken, report}`，`report` 为对象）；HTTP 非 2xx/超时/网络/契约失败只写 stderr 结构化日志 `{source:"incident-p8", event:"submit_for_review_failed", status 或 errorKind}`（无 token、无 report 原文、无 sessionFile），返回 `{submitted:false, reason, status?}`，不抛异常；成功返回 `{submitted:true, state}`，从不标记 completed。
+  - `tools/incident-agent/src/index.ts`：在 P2 的 `message_end` handler 之后注册第二个 `message_end`，对 `role="assistant"` 且无 `toolCall` 块的最终文本用 `extractReportFromAssistantText` 提取报告存入 runtime `latestReport`（不额外发 HTTP；pi `emitMessageEnd` 会把前一 handler 替换后的 message 传给后续 handler）；`agent_settled` 中仅当 ready、双 P8 flag 为 true、`p8Submitted===false` 且 `latestReport` 存在时调用一次 `ensureTaskAndSubmitForReview` 并置 `p8Submitted=true`；session_start 初始化两字段；`sessionFileOf` 从 `ctx.sessionManager.getSessionFile()` 取真实路径，无则不传。
+  - `tools/incident-agent/test/tasks-client.test.ts`（新增 11 用例）：正常两请求字段/URL 无 token/不透传额外字段、sessionFile 仅在存在时发送且不落日志、gate=false 与 task_state=false 零 HTTP、409 gate_rejected 返回 `submitted:false` 无异常且日志无 token/report、409 conflict/500/超时/网络/非法响应映射、bash `confirm --task` 为 L4、扩展不注册 `confirm` 工具、真实扩展接线验证 P2 改写后的报告提交、第二次 `agent_settled` 不重复提交、gate=false 扩展零请求。
+  - `tools/incident-agent/scripts/run-p8-smoke.py`（新增）：起两个真实本地 uvicorn 服务走完整 P8 冒烟并把摘要/日志写到 `artifacts/raw/p8/`。
+
+关键片段（`tasks.py` 门禁与确认核心，节选）：
+
+```python
+outcome = rewrite_report(report, enabled=False, allowed_root=self._allowed_root, verification_available=True)
+verification = outcome["verification"]
+...
+verified = (
+    verification.get("mainRootCauseVerified") is True
+    and has_verifiable_evidence(candidate_zero, self._allowed_root)
+)
+if not verified:
+    raise _invalid_state("running", message, reason="gate_rejected", extra={"failedRefs": failed_refs})
+```
+
+```python
+if current != "awaiting_confirm":
+    raise _invalid_state(current, "confirmCompletion requires state awaiting_confirm")
+...
+now = self._clock()
+connection.execute(
+    "UPDATE tasks SET state = 'completed', updatedAt = ?, confirmedAt = ?, confirmedBy = ?, "
+    "confirmationNote = ?, confirmationSource = ? WHERE taskId = ?",
+    (now, now, identity or confirmed_by or confirmation_source, note, confirmation_source, task_id),
+)
+```
+
+```ts
+if (!runtime.features.P8_COMPLETION_GATE_ENABLED) return { submitted: false, reason: "completion_gate_disabled" };
+if (!runtime.features.P8_TASK_STATE_ENABLED) return { submitted: false, reason: "task_state_disabled" };
+const createdTask = await postJson(`${baseUrl}/tasks`, buildCreateBody(runtime), runtime.timeoutMs, fetchFn);
+// 仅显式字段构造 body，不展开 runtime；随后提交 {caseToken, report}，失败只写结构化日志并返回 submitted:false
+```
+
+### 2. 为什么
+
+原问题：P2 的 `confirmed`/`VerificationContext` 只证明证据位置与内容匹配，无法证明“人工确认了该根因”，所以状态机必须把自动证据校验（`running -> awaiting_confirm`）和真人确认（`awaiting_confirm -> completed`）拆成两个受保护入口；同时需要一个独立持久化位置记录 `runId`/`sessionId`/`sessionFile`/报告/校验上下文，支持心跳只中断 `running`、恢复保留原会话证据，并让 P4 在门禁关闭时不留下自动任务。
+
+方案与取舍：
+- **独立 SQLite 文件/表**：`tasks` 表不与 P3a parse 表混用逻辑，列名保持契约 camelCase 以便审计/查询与契约逐字对齐；`tasks.dbPath` 缺省时退回 `parse_db_path` 同文件建独立表（不碰 parse 表），正常配置下使用独立 `tasks.db`。代价：多一个 SQLite 连接/文件生命周期，但边界清晰。
+- **受保护入口而非通用状态写**：`transition_task` 只放行 `running -> failed/interrupted`；`completed` 只能由 `confirm_completion` 在 `awaiting_confirm` 且 provider 同意后写入；`submit_for_review`/`resume_task` 各自唯一负责其转换。替代方案是让通用 transition 接受任意转换，但那会让 HTTP/调用方绕过证据门禁或人工确认，故拒绝。
+- **门禁不依赖 `P2_ENABLED`**：P2 关闭时只表示“不改写标签”，P8 仍需真实三层校验才能进 `awaiting_confirm`；`submit_for_review` 直接调用纯函数 `has_verifiable_evidence`/`rewrite_report`（`P2_ENABLED` 不传入）。已用 `P2_ENABLED=false` 的服务实例测试假证据仍被拒、真证据仍通过。
+- **`confirmCompletion` 无 HTTP 适配器、无 Agent 工具**：契约 §7.2 明确本轮没有 confirm HTTP 适配器；生产 `/dev/tty` CLI 延期。测试通过注入 `confirmationProvider`（sync/async、bool 或带 `approved`/`confirmedBy` 对象）模拟人工确认，`confirmedAt` 由服务端时钟生成，调用方传 `confirmedAt` 被拒绝，防止自批/伪造时间。`confirmedBy` 优先 provider 返回，其次可选 `confirmed_by`，最后回退 `confirmationSource`。
+- **P8 错误码映射**：契约已有 4001/4003/4009 不变；P8 适配器新增 4010（gate/state/conflict，409）、4011（disabled，403）、4012（not found，404），集中写在 `tasks.py` / `api_tasks.py` docstring，未改 `docs/contracts.md`。
+- **两个开关的分工**：`P8_TASK_STATE_ENABLED=false` 在服务端使所有任务接口 403+4011、heartbeat no-op、不创建任务 DB；扩展配置校验已拒绝 `P8_COMPLETION_GATE_ENABLED=true && P8_TASK_STATE_ENABLED=false`。`P8_COMPLETION_GATE_ENABLED=false` 是扩展侧门禁：`agent_settled` 与 `ensureTaskAndSubmitForReview` 双层检查，直接零 `/tasks` HTTP、不建自动任务（P4 默认）；服务端适配器只按 `P8_TASK_STATE_ENABLED` 判断（管理接口可独立用于测试/后续本地 CLI），不额外在 Python 层重复 gate 开关判断。
+- **扩展捕获点放在 P2 之后**：pi `emitMessageEnd` 会把前一个 `message_end` handler 返回的 replacement message 传给后续 handler（已核对 `runner.ts:1164-1190`），因此第二个 handler 提取的是 P2 改写后的最终报告，而不是原始模型文本；`latestReport` 存在闭包/runtime 中，`agent_settled` 只提交一次，避免同 run 重复提交。`p8Submitted` 在调用前置 true，网络失败也不会在后续 settle 重复刷请求。
+- **客户端独立超时/不重试**：任务创建幂等由服务端 `runId` 唯一保证；客户端单次请求 + 独立 `AbortController` 超时，避免 P3b 诊断熔断器状态污染任务管理请求。HTTP/超时/网络失败只记脱敏结构化日志并返回 `submitted:false`，绝不抛异常影响 pi 退出。
+- 牺牲：本轮没有真实 `/dev/tty` 确认 CLI 与完整 pi 模型级 P8 冒烟（用 Python 本地服务冒烟覆盖协议/状态/无 confirm 路由）；服务端不重写报告标签，`reportJson` 保存上游（P2 处理后的）提交对象；任务接口无查询 GET、无 HTTP heartbeat，只有契约列出的创建/提交/恢复端点。
+
+### 3. 过程中遇到的问题
+
+1. **FastAPI 0.168 的 `include_router` 路由是惰性包装**：`app.routes` 顶层只看到 `/health` 和 `_IncludedRouter` 占位，初版测试直接遍历顶层 `route.path` 找不到 `/tasks`（`AssertionError: issubset`）。定位：打印路由对象发现类型为 `_IncludedRouter`，真实路径在 `original_router.routes`。解决：测试与冒烟脚本递归遍历 `original_router.routes` 获取路径，断言无任何路径含 `confirm` 且三个 `/tasks*` 路径存在；已复跑通过。
+2. **FastAPI 响应模型推断拒绝联合返回类型**：三个任务端点返回 `dict[str, object] | JSONResponse`，FastAPI 在路由注册时抛 `FastAPIError: Invalid args for response field`（导入即失败）。解决：三个路由加 `response_model=None`（现有 P3a/P2 端点返回单 dict 未受影响），之后导入与 HTTP 测试通过。
+3. **环境没有 `pytest-asyncio`**：`.venv` 查询 `import pytest_asyncio` 失败。按“不引入未安装依赖”约束不新增包，在 `tests/task_support.py` 提供 `run(coro) = asyncio.run(coro)`，`test_tasks.py` 的 async 接口（`submit_for_review`/`confirm_completion`/`can_complete_task`）统一用它驱动；pytest 82 用例全部通过。
+4. **未发现实现逻辑缺陷**：`test_tasks.py` 首跑 8 passed；`test_tasks_api.py` 仅上述路由遍历断言失败，修正遍历后 6 passed；完整回归无失败。没有为填日志编造问题。
+
+### 4. 验证结果
+
+- **Python 全量**：`.venv/Scripts/python.exe -m pytest tools/diag_service/tests -q` → 退出码 `0`，`82 passed in 54.00s`（基线 68 + P8 新增 14：`test_tasks.py` 8、`test_tasks_api.py` 6）。覆盖：创建/幂等/冲突、五态合法/非法转换矩阵、`completed` 对 transition/submit/resume/confirm 全拒、门禁失败保持 `running` 且 `reportJson`/`verificationJson` 不被污染、有效 log+metric+change 证据进入 `awaiting_confirm`、`canCompleteTask` 真/假（且不改状态）、provider True/False/None/异常/async/带 `confirmedBy`、调用方传 `confirmedAt` 被拒、服务器生成 `confirmedAt` 与时钟断言、`confirmationSource="test"`、心跳只扫 `running` 且把 `awaiting_confirm` 的 `updatedAt` 改为 10 天前仍不被中断、`P8_TASK_STATE_ENABLED=false` 全部写接口 403+4011 且 DB 无变化/无文件、resume 保留 `runId`/`sessionFile` 并可换 `sessionId`、HTTP auth 优先 401+4003 / extra 字段 400+4001 / 404+4012 / 403+4011、`P2_ENABLED=false` 时门禁仍真实校验、无 confirm 路由。完整输出：`artifacts/raw/p8/pytest.log`。
+- **TS 全量（含 P1/P3b/P7/P2 回归）**：`node node_modules/vitest/dist/cli.js --run --config tools/incident-agent/vitest.config.ts` → 退出码 `0`，`Test Files 16 passed (16)`，`Tests 145 passed (145)`（基线 134 + P8 新增 11：`tasks-client.test.ts` 11），Duration 2.46s。完整输出：`artifacts/raw/p8/vitest.log`。
+- **扩展类型检查**：`node node_modules/typescript/bin/tsc --noEmit -p tools/incident-agent/tsconfig.json` → 退出码 `0`（空输出），日志 `artifacts/raw/p8/tsc.log`。
+- **根仓库检查**：`npm run check` → 退出码 `0`（install lock / entry graphs / pinned deps / p4 biome / p4 mutation paths / biome / tsc coding-agent examples / browser smoke / model type comparisons / ts imports / tsc / runtime deps / p4 tsc / p4 machine paths 全通过；biome `Checked 0 files` 因范围不含 `tools/`，`tools/incident-agent` 另由独立 tsc 覆盖）。完整输出：`artifacts/raw/p8/npm-check.log`。
+- **本地服务冒烟**：`.venv/Scripts/python.exe tools/incident-agent/scripts/run-p8-smoke.py` → 退出码 `0`，`passed=true`、`failures=[]`，11 项 checks 全 true；摘要 `artifacts/raw/p8/smoke-summary.json`，服务日志 `artifacts/raw/p8/smoke-enabled-service.log`、`smoke-disabled-service.log`。
+  - 启用实例：`/health` 200；`POST /tasks`（`task-run-smoke`/`run-smoke`）200 且 state `running`；篡改 hash 的假报告 submit → 409 + error `{code:4010, reason:"gate_rejected", state:"running", failedRefs:[0]}`，DB 行仍 `running`、`reportJson=null`、`verificationJson=null`；真实 line 92 证据报告 submit → 200 state `awaiting_confirm`、`mainRootCauseVerified=true`、`confirmedAt=null`；尝试 `POST /tasks/task-run-smoke/confirm` 与 `/confirm` 均 404 且行仍 `awaiting_confirm`；进程内递归 `app.routes` 路径列表无任何 `confirm`（`/tasks`、`/tasks/{taskId}/submit-for-review`、`/tasks/{taskId}/resume` 存在）；服务日志不含 token。
+  - 禁用实例（`P8_TASK_STATE_ENABLED=false`、`P8_COMPLETION_GATE_ENABLED=false`）：`POST /tasks` → 403 `{"error":{"code":4011,"message":"P8 task state disabled","disabled":true}}`，`tasks-disabled.db` 不存在；错误 token 仍优先 401+4003；服务日志不含 token。
+- **开关行为表（本轮实现口径）**：
+
+| 配置 | 扩展行为 | Python 服务行为 |
+|---|---|---|
+| `P8_TASK_STATE_ENABLED=true`, `P8_COMPLETION_GATE_ENABLED=true` | `message_end` 记录 P2 处理后报告；`agent_settled` 只发一次 `/tasks` + `/tasks/{id}/submit-for-review`；不调用 confirm、不标 completed | 创建/提交/恢复可用，`/confirm` 无路由；submit 只到 `awaiting_confirm` |
+| `P8_COMPLETION_GATE_ENABLED=false`（P4 默认；任务状态保持 true） | `agent_settled` 直接返回，`ensureTaskAndSubmitForReview` 入口亦短路：零 `/tasks` HTTP、不建自动任务 | 三个管理适配器仍按 `P8_TASK_STATE_ENABLED` 判断（本仓库分工：gate 仅在扩展侧控制是否发起 P8 请求） |
+| `P8_TASK_STATE_ENABLED=false`（扩展配置要求 gate 同时 false，否则 config 拒绝；Python config 未额外拒绝但服务据此禁用） | 扩展不发起任何 `/tasks` 请求 | 所有任务接口 403+4011，无任务 DB 文件写入，heartbeat 返回 `{transitioned:0,disabled:true}`，`canCompleteTask` 返回 False |
+| `P2_ENABLED=false` + 双 P8 flag true | P2 只本地规范化不验证；P8 仍提交最终报告 | `submit_for_review` 仍执行真实三层校验（假证据拒、真证据进 `awaiting_confirm`），测试已覆盖 |
+
+- **未做对比**：未做真实模型/完整 pi 的 P8 端到端模型调用（按任务要求用 Python 本地服务冒烟）；未做 P4 wrapper 接入与 P6 页面。
+
+### 5. 遗留与下一步
+
+- **生产 `/dev/tty` 人工确认 CLI 延期**：本轮只实现 `confirm_completion` 服务方法与注入 provider；未提供 `confirm --task <id>` CLI，未读 `/dev/tty`、不注册 Agent 工具、无 confirm HTTP 路由。后续实现时必须拒绝非 TTY stdin、服务端生成 `confirmedAt`，并保持 P1 对 bash `confirm` 的 L4 拦截。
+- **与 P4 wrapper 的集成**：P4 尚未实现；届时按 `P8_COMPLETION_GATE_ENABLED=false` 配置跑批，扩展零 P8 请求、不留下自动创建任务；manifest 的 `p8CompletionGateDisabled` 由 P4 记录。
+- **无完整 pi 模型级 P8 smoke**：本次只做本地 Python 服务冒烟（创建/门禁/提交/无 confirm 路由/禁用实例），未用真实模型驱动扩展 `agent_settled`（扩展接线由 vitest harness 覆盖）。
+- **无 HTTP 查询/心跳端点**：契约只列 create/submit/resume；外部调度器若需 heartbeat/resume 触发，可直接使用 `TaskService` 或未来 CLI；P6 只读页不确认。
+- **`sessionFile` 本地路径**：仅存任务 DB 并经 wrapper HTTP 响应返回，客户端日志/服务日志均不打印，且不进入公开 manifest（P4 遵循）；P8 不在服务端校验路径存在性，保持客户端上报原值。
+- **`reportJson` 语义**：保存扩展提交的最终报告对象（P2 开启时已是 `/report/verify` 改写后的内容）；P8 不重复改写标签/不生成 `verifiedExcerpt`，仅用 `VerificationContext` 做门禁与存库。若直接调 HTTP 提交未改写报告，只要主根因证据通过 P2 仍可进入 `awaiting_confirm`（`verificationJson` 为真实结果）。
+- **不反馈校验失败给 Agent**：按非目标，`gate_rejected` 只返回结构化错误给调用方（扩展记 stderr），不自动重取证。
+
+### 6. 后续修正
+
+（暂无）

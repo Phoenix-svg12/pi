@@ -28,6 +28,33 @@ KIND_TO_SOURCE = {
 SourceProvider = Callable[[str], Sequence[str] | None]
 
 
+def validate_report(report: Mapping[str, Any]) -> None:
+    """Validate the basic Report shape shared by /report/verify and P8 submit-for-review."""
+    schema_version = report.get("schemaVersion")
+    if isinstance(schema_version, bool) or not isinstance(schema_version, int) or schema_version != SCHEMA_VERSION:
+        raise ApiError(400, 4001, "invalid report")
+    case_id = report.get("caseId")
+    if not isinstance(case_id, str) or not case_id:
+        raise ApiError(400, 4001, "invalid report")
+    candidates = report.get("candidates")
+    if not isinstance(candidates, list) or not 1 <= len(candidates) <= 5:
+        raise ApiError(400, 4001, "invalid report")
+    for candidate in candidates:
+        if not isinstance(candidate, dict):
+            raise ApiError(400, 4001, "invalid report")
+        module = candidate.get("module")
+        cause_code = candidate.get("causeCode")
+        if not isinstance(module, str) or not module:
+            raise ApiError(400, 4001, "invalid report")
+        if not isinstance(cause_code, str) or not cause_code:
+            raise ApiError(400, 4001, "invalid report")
+        if "summary" in candidate and not isinstance(candidate["summary"], str):
+            raise ApiError(400, 4001, "invalid report")
+        evidence_refs = candidate.get("evidenceRefs")
+        if not isinstance(evidence_refs, list):
+            raise ApiError(400, 4001, "invalid report")
+
+
 def make_verified_excerpt(line: str) -> str:
     """Build a verified display excerpt of at most 240 Unicode code points."""
     if len(line) <= VERIFIED_EXCERPT_LIMIT:
