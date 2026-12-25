@@ -1,3 +1,81 @@
+# Incident Triage Agent —— 基于 Pi 的线上故障根因排查二次开发
+
+> **二次开发声明**：本仓库是开源项目 [`earendil-works/pi`](https://github.com/earendil-works/pi) 的二次开发 fork，**不是原创框架**。上游基线提交：`8c9aa787aa4c4f57491f692a10b56f9bd355732b`（`PI_UPSTREAM_BASE_SHA`），改造分支：`feat/incident-triage`。下方保留了上游原始 README，本次新增的代码、服务与评测说明集中在 `tools/incident-agent/`、`tools/diag_service/`、`tools/eval/` 与 `docs/`。
+
+本 fork 在 Pi 的 coding-agent 扩展机制（jiti 直接加载 TypeScript 扩展、工具策略与上下文钩子）之上，构建了一个**只读受限现场的线上故障根因排查 Agent（Incident Triage）**：模型通过受控只读/搜索工具、自定义日志检索与 Python FastAPI 诊断服务分析案例目录（`app.log` + NDJSON 指标/变更记录），最终输出带可验证证据指针（`EvidenceRef`）的结构化根因报告。沙箱采用分支 **B**（无 Docker，应用层根路径与四级工具策略强制隔离，`P1_ENABLED` 始终为 `true`）。
+
+## 改造点与实现概览
+
+| 模块 | 位置 | 做了什么 | 关键设计 |
+|---|---|---|---|
+| **P1 工具安全策略** | `tools/incident-agent/src/policy/` | 四级工具分级：L1 只读限根放行、L2 诊断与 bash 白名单语法放行、L3 scratch 内写入逐次确认（非交互拒绝）、L4 默认拒绝 | 防 shell 拼接/命令替换/重定向逃逸；`caseToken` 不入模型参数或 bash env；审计脱敏，越界尝试计污染 |
+| **P3a 诊断服务** | `tools/diag_service/` | Python FastAPI `/parse`、`/anomaly` 与 `/health`；SQLite 解析缓存与幂等去重 | `caseToken` 先鉴权再校验 body（`401+4003` / `400+4001`）；`extra="forbid"` 拒绝未声明字段（如 `root`）；无异常返回 `found=false` |
+| **P3b 工具接入与终态导出** | `src/service/client.ts`、`src/tools/diagnostic.ts`、`src/trace/terminal.ts` | 注册 `log_parse` / `log_anomaly`（模型仅传 `{path}`，封装层注入四字段 body）；按错误类型重试与熔断降级；单出口 `tool_execution_end` 导出 15 字段终态 JSONL | 幂等键 `runId:toolCallId`；区分 `timeout` 与 `conn_refused`；被 P1 拦截的工具只产生终态 `blocked` 事件；无 `eventId` 字段 |
+| **P7 最小上下文工程** | `src/context/truncate.ts`、`log-search.ts`、`evidence-registry.ts` | `tool_result` 统一截断（默认 60 行 / 8192 UTF-8 bytes 先命中者，保留头尾与异常片段，带 `[truncated: ...]` 标记）；`log_search` 分页限流（默认/上限 100）与内置 `grep` limit clamp；跨 compaction 证据索引注入与 `需重新取证` 标记 | `details.evidenceRefs` 与 `structuredContent` 不截断；截断文本附精确 `sha256` 便于模型引用；知识检索（RAG）层明确未实现（N/A） |
+| **P2 证据校验与改写** | `tools/diag_service/app/evidence.py`、`api_report.py`、`src/report/capture.ts` | 三层校验（来源白名单与根约束、`locator` 行存在及 metric/change 元数据匹配、归一化行 SHA-256 匹配）；`POST /report/verify`；在 `message_end` 改写最终报告 `confidence` 并生成真实源行 `verifiedExcerpt`（≤240 码点） | `verifiedExcerpt` 只由服务端生成，剥离模型伪造引文；校验失败/超时不给 `confirmed`（降级 `unchecked` 或 `speculative`）；纯校验函数不读 `P2_ENABLED` |
+| **P8 最小任务状态** | `tools/diag_service/app/tasks.py`、`api_tasks.py`、`src/tasks/client.ts` | SQLite `tasks` 五状态状态机（`running / awaiting_confirm / completed / failed / interrupted`）；`submitForReview` 门禁校验主根因证据；`confirmCompletion` 注入确认接口生成服务端 `confirmedAt`；心跳只扫 `running`；恢复保留 `runId`/`sessionFile` | `confirmCompletion` **无 HTTP 路由、无 Agent 工具**；`completed` 终态不可回滚且通用 transition 不可达；生产 TTY 确认 CLI 明确延期，测试用 DI provider |
+| **P4 隔离评测** | `tools/eval/` | 每 run 隔离 case 副本、独立 loopback 服务与 `--session-dir`；外部 Python wrapper 控 `maxTurns` 与总超时并杀进程树；独立离线 scorer（不 import `diag_service`）；`summarize_results.py` 复算 | 私有答案放仓库外且不进 prompt/env/config；公开不可变 manifest 不含 `localRawTracePath`；部分污染失效与先 case 均值再 macro 汇总 |
+
+## 真实评测摘要（合成案例，非生产 benchmark）
+
+模型固定 `deepseek/deepseek-flash`、`--thinking low`（CLI 不支持固定 temperature）；`maxTurns=24`、`totalTimeoutMs=300000`，`P8_COMPLETION_GATE_ENABLED=false`。三个合成故障案例（连接池耗尽、下游超时+重试放大干扰、大日志 OOM）各跑 3 次，对比 `full`（P7 开）与 `p7_off`（仅关 P7，P1/P2 保持开）共 18 次运行。完整数据见 `tools/eval/README.md`、`artifacts/results/` 与 `docs/refactor-log.md`。
+
+- **运行完成度**：18/18 正常完成（`completed`），`0` 次污染、`0` 次超时；每批各有 9 次非白名单 `bash` 被 P1 以 L4 拦截。
+- **契约命中指标**：`full` macro `top1Hit/top3Hit/evidenceVerifiedRate = 0.333 / 0.333 / 0.969`，`p7_off = 0.222 / 0.333 / 1.000`。
+  - `case-01`/`case-02` 契约 `top1Hit` 为 0 的根因是模型自由文本 `causeCode` 不在预注册精确词表内（契约不做模糊匹配）。
+  - **非契约诊断**：两配置首候选 `module` 命中率均为 **9/9（100%）**，证据校验率接近 100%，说明根因方向与证据基本找对，差异集中在开放编码词表的词面一致性。
+- **P7 上下文收益**：`full` 相比 `p7_off` macro 输入 token 从 **66,579 降到 44,659（-32.92%）**；`case-big` 上 `top1Hit` 为 `1.0` vs `0.667`（`p7_off` 有 1 次标签漂移）；延迟方面 `case-big` 用 P7 更快但整体 macro 延迟略高（+16.47%），样本量仅每格 3 次，仅作方向性观察。
+
+## 目录、测试与运行
+
+```text
+tools/incident-agent/   # Pi TS 扩展：P1 策略、P3b 工具与导出、P7 上下文、P2/P8 接线（独立 vitest 与 tsconfig）
+tools/diag_service/     # Python FastAPI 诊断与证据校验、P8 任务状态服务（pytest）
+tools/eval/             # Python 隔离评测 wrapper、独立离线 scorer 与汇总复算脚本
+fixtures/incidents/     # 合成案例输入（case-01 / case-02 / case-big）
+docs/contracts.md       # 跨语言与事件/报告/manifest 唯一契约源
+docs/refactor-log.md    # 每个改造点的六块变更、踩坑与实测记录
+```
+
+测试与静态检查（仓库根目录，需先准备 Python `.venv` 依赖与离线模型数据）：
+
+```bash
+# TypeScript 扩展测试与类型检查
+node node_modules/vitest/dist/cli.js --run --config tools/incident-agent/vitest.config.ts
+node node_modules/typescript/bin/tsc --noEmit -p tools/incident-agent/tsconfig.json
+
+# Python 测试（含 P2/P3a/P8 与 P4 wrapper/scorer）
+.venv/Scripts/python.exe -m pytest tools/diag_service/tests tools/eval/tests -q
+
+# 上游仓库级检查
+npm run check
+```
+
+真实运行需准备一份运行时 JSON（字段见 `docs/contracts.md` §1，含独立 loopback `baseUrl`、`caseToken`、双根路径、`shell.verified` 预检结果），启动 Python 服务后通过全局 Pi 1.11.0 加载扩展：
+
+```bash
+# 先启动诊断服务（tools/diag_service 目录下，使用项目 .venv 解释器）
+python -m app.main --config <runtime-config.json> --port <port>
+
+# 非交互运行扩展（--incident-config 指向 case 目录外的运行时配置文件）
+pi -e tools/incident-agent/src/index.ts --no-extensions -p --mode json \
+  --provider deepseek --model deepseek-flash --thinking low \
+  --incident-config <runtime-config.json> "<任务提示词>"
+```
+
+完整评测命令与复算方法见 [`tools/eval/README.md`](tools/eval/README.md)；离线 scorer 需要仓库外的私有答案目录参数（`<外部私有目录>`），仓库内不含答案内容。
+
+## 非目标与延期项（诚实边界）
+
+- **分支 B 禁用 P1-off**：无 Docker 隔离环境下关闭安全策略的基线按契约延期；`p7_off` 对照也保持 P1 开启。
+- **P5 多模型对比 / P6 只读展示页面**：未做（可选/非目标）。
+- **P8 生产人工确认 TTY CLI**：延期。当前实现状态机、证据门禁与依赖注入确认接口；`confirmCompletion` 不暴露 HTTP 路由，也不注册给模型。
+- **知识检索层（RAG）**：明确未实现（N/A）。本项目的证据可靠性来自确定性的 `EvidenceRef` 三层位置与哈希校验，而非向量语义检索。
+
+---
+
+## 上游原始 README（以下内容来自上游仓库原样保留）
+
 <p align="center">
   <a href="https://pi.dev">
     <img alt="pi logo" src="https://pi.dev/logo-auto.svg" width="128">
