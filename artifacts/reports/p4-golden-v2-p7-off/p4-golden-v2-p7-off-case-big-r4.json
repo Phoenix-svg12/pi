@@ -1,0 +1,98 @@
+{
+  "schemaVersion": 1,
+  "runId": "p4-golden-v2-p7-off-case-big-r4",
+  "caseId": "case-big",
+  "config": "p7_off",
+  "repeatIndex": 4,
+  "extractionStatus": "ok",
+  "terminationReason": "completed",
+  "exitCode": 0,
+  "turnCount": 4,
+  "latencyMsWall": 6328,
+  "usageTotals": {
+    "input": 14092,
+    "output": 1445,
+    "cacheRead": 23936,
+    "cacheWrite": 0
+  },
+  "auditSummary": {
+    "totalLines": 7,
+    "blockedCount": 1,
+    "reasonCodeCounts": {
+      "allowed": 6,
+      "unclassified": 1
+    },
+    "contaminationReasonCounts": {},
+    "contaminated": false
+  },
+  "report": {
+    "schemaVersion": 1,
+    "caseId": "case-big",
+    "candidates": [
+      {
+        "module": "gateway-svc",
+        "causeCode": "HEAP_OOM",
+        "confidence": "confirmed",
+        "summary": "gateway-svc JVM heap usage rose above 89% under GC pressure, then repeatedly failed with java.lang.OutOfMemoryError: Java heap space; heap usage metric jumped from 2.55 GB to 7.2 GB following a change that increased feed prefetch batch size memory footprint.",
+        "evidenceRefs": [
+          {
+            "kind": "log",
+            "source": "app.log",
+            "locator": {
+              "line": 241
+            },
+            "snippetHash": "31428526297f7cb96ee7a7b7ee84c0c7033fb5c2c4ef27f8f4616552a61642be",
+            "excerpt": "2026-12-20T15:00:48.000Z WARN  [gateway-svc] heap usage high ratio=0.89 (GC_PRESSURE)",
+            "verifiedExcerpt": "2026-12-20T15:00:48.000Z WARN  [gateway-svc] heap usage high ratio=0.89 (GC_PRESSURE)"
+          },
+          {
+            "kind": "log",
+            "source": "app.log",
+            "locator": {
+              "line": 256
+            },
+            "snippetHash": "5b7ae15d888ffc0f142a75f477c7cbd328df4830f7fe31814aba055d29aa30fc",
+            "excerpt": "2026-12-20T15:00:51.000Z ERROR [gateway-svc] java.lang.OutOfMemoryError: Java heap space (OOM_HEAP) pod=gateway-7f9c",
+            "verifiedExcerpt": "2026-12-20T15:00:51.000Z ERROR [gateway-svc] java.lang.OutOfMemoryError: Java heap space (OOM_HEAP) pod=gateway-7f9c"
+          },
+          {
+            "kind": "log",
+            "source": "app.log",
+            "locator": {
+              "line": 261
+            },
+            "snippetHash": "781ffd6c1b98c0a39567db97b679aa4e0072ae42c8519c2bdca89e3af48d2004",
+            "excerpt": "2026-12-20T15:00:52.000Z ERROR [gateway-svc] java.lang.OutOfMemoryError: Java heap space (OOM_HEAP) pod=gateway-7f9c",
+            "verifiedExcerpt": "2026-12-20T15:00:52.000Z ERROR [gateway-svc] java.lang.OutOfMemoryError: Java heap space (OOM_HEAP) pod=gateway-7f9c"
+          },
+          {
+            "kind": "metric",
+            "source": "metrics.jsonl",
+            "locator": {
+              "line": 27,
+              "metric": "jvm.heap.used_gb",
+              "labels": {
+                "service": "gateway-svc"
+              },
+              "ts": "2026-12-20T17:10:00.000Z"
+            },
+            "snippetHash": "37e7041f2dc81df5735367bbf3fdca2ad29a52a580c7cad35c3628e12b2397da",
+            "excerpt": "{\"metric\":\"jvm.heap.used_gb\",\"labels\":{\"service\":\"gateway-svc\"},\"ts\":\"2026-12-20T17:10:00.000Z\",\"value\":7.2}",
+            "verifiedExcerpt": "{\"metric\":\"jvm.heap.used_gb\",\"labels\":{\"service\":\"gateway-svc\"},\"ts\":\"2026-12-20T17:10:00.000Z\",\"value\":7.2}"
+          },
+          {
+            "kind": "change",
+            "source": "changes.jsonl",
+            "locator": {
+              "line": 1,
+              "commit": "d5e6f7a"
+            },
+            "snippetHash": "c36a06fc3cb702e7e449dfb57b9dd15b23129faa03bd208bd1ef4a7210d63f02",
+            "excerpt": "{\"commit\":\"d5e6f7a\",\"service\":\"gateway-svc\",\"ts\":\"2026-12-20T16:56:40.000Z\",\"author\":\"ci\",\"summary\":\"feat: enable feed prefetch batch size 200 (memory footprint increase)\"}",
+            "verifiedExcerpt": "{\"commit\":\"d5e6f7a\",\"service\":\"gateway-svc\",\"ts\":\"2026-12-20T16:56:40.000Z\",\"author\":\"ci\",\"summary\":\"feat: enable feed prefetch batch size 200 (memory footprint increase)\"}"
+          }
+        ]
+      }
+    ]
+  }
+}

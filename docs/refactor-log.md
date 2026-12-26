@@ -1138,3 +1138,54 @@ for text in _iter_json_strings(validated):
 ### 6. 后续修正
 
 （暂无）
+
+---
+
+## P4 v2 正式评测批次（公开 16 类词表，5 repeats/case，30 次真实模型运行）
+
+### 1. 改了什么
+
+- 代码与协议在上一 commit `5f0ac2229f99628d020287ec0452ce0fa2428967` 冻结（公开 causeCode 词表、每 run 报告产物、离线复算脚本、契约 §2.4/§8.3）。
+- 新增公开评测产物（全部来自上述 commit 的真实运行）：
+  - `artifacts/manifests/p4-golden-v2-full.json`、`p4-golden-v2-p7-off.json`（9 键，`gitSha=5f0ac2229f99628d020287ec0452ce0fa2428967`，各 15 runs，`validRepeats` 每 case 5）
+  - `artifacts/results/p4-golden-v2-full/results.jsonl`、`artifacts/results/p4-golden-v2-p7-off/results.jsonl`（各 15 行 11 键）
+  - `artifacts/traces/p4-golden-v2-full/*.jsonl`、`artifacts/traces/p4-golden-v2-p7-off/*.jsonl`（各 15 个 trace）
+  - `artifacts/reports/p4-golden-v2-full/*.json`、`artifacts/reports/p4-golden-v2-p7-off/*.json`（各 15 个公开报告）
+  - `artifacts/reports/p4-golden-full/*.json`、`artifacts/reports/p4-golden-p7-off/*.json`（v1 共 18 个事后报告快照，从本地归档 `pi-stdout.jsonl` 提取，未重跑模型，写盘前与 v1 已提交 `results.jsonl` 逐项比对一致）
+  - `artifacts/eval-reference/ground-truth/`（v2 冻结参考 JSON 3 份）、`artifacts/eval-reference/ground-truth-v1/`（v1 冻结参考 JSON 3 份）、`artifacts/eval-reference/README.md`
+- 更新 `tools/eval/README.md`（新增 v2 结果小节，旧结果改为 Legacy v1 小节并保留原数字，重跑/复核命令改用 `rerun-*` experimentId）、根 `README.md`（真实评测摘要切换为 v2 数字 + 当前自动测试规模 311 项）。
+- 本地 gitignored 原始归档与脚本位于 `artifacts/raw/p4-v2/`（run 日志、preflight、`pre-run-sha256.json`、summary、recompute、stats、`verify_final.py`）。
+
+### 2. 为什么
+
+- 外部审查指出两点：一是 v1 的 `causeCode` 评分依赖未公开的私有别名表，模型相当于“猜字符串格式”，命中率低不代表根因判断差；二是公开产物缺少每轮最终报告，第三方 clone 后无法仅凭仓库复算 `top1Hit/top3Hit/evidenceVerifiedRate`。
+- v2 方案：任务层 system prompt 公开同一份 16 类通用 `causeCode` 词表（每类只给通用定义，不写案例→code 映射，不泄题且仍要求模型判断根因机制）；每个 run 增加 `artifacts/reports/<exp>/<runId>.json`（含 P2 改写后报告、usage 分项、审计汇总，写盘前扫描密钥/私有路径/本地绝对路径，checkpoint 记 sha）；两批 manifest 全部冻结后再把 v2/v1 参考 JSON 原样公开到 `artifacts/eval-reference/`。
+- 替代方案与牺牲：不采用“把 v1 别名表公开”的方案（直接泄露答案映射）；不把报告哈希写进 manifest（保持 manifest 9 键与 v1 产物 `schemaVersion=1` 不变）；v1 报告用本地归档离线补快照而不重跑模型（保留原运行结果，不产生新分数）。
+- 代价/边界：词表固定为 16 类通用类别，未来新故障类型需扩展词表并重新冻结；v2 命中率只证明模型选中预登记类别且出处位置/哈希匹配，不证明语义支撑；temperature 仍无法通过 CLI 固定。
+
+### 3. 过程中遇到的问题
+
+- 预检实跑 case-01 通过（`completed`、exit 0、提取 ok、top1 `DB_POOL_EXHAUSTED`），随后 30 次真实运行 0 超时、0 污染、全部 `extractionStatus=ok`。
+- 如实记录的结果差异：v2 `full` 的 `case-02-r3` 出现 4/8 条 `evidenceRefs` 校验失败（`change`/`metric` 的 locator 元数据或 `snippetHash` 不符），P2 将候选降级为 `speculative`；该行按契约纳入均值（`full` macro evidenceVerifiedRate=0.966667），未删 run 或重跑单样本。
+- `tools/eval/README.md` 原有 v1 Reproduction 命令中的 summarize 路径替换首版脚本因换行转义未匹配（断言失败），改为按行精确替换后完成；其余一次通过。
+
+### 4. 验证结果（全部实跑）
+
+- 正式批次（pi 1.11.0 + DeepSeek API，`deepseek-flash --thinking low`，`maxTurns=24`，`totalTimeoutMs=300000`，`P8_COMPLETION_GATE_ENABLED=false`，每 case 5 repeats）：
+  - `p4-golden-v2-full`（P7 on）：15/15 完成且提取 ok，0 污染，0 超时；macro top1Hit/top3Hit/evidenceVerifiedRate = 1.0 / 1.0 / 0.966667；mean inputTokens 39612.333333、outputTokens 1700.333333、latencyMs 6966.333333；top1ModuleMatch 15/15。
+  - `p4-golden-v2-p7-off`（P7 off）：15/15 完成且提取 ok，0 污染，0 超时；macro = 1.0 / 1.0 / 1.0；mean inputTokens 69878.533333、outputTokens 1920.666667、latencyMs 7718.066667；top1ModuleMatch 15/15。
+  - P7 对比：macro inputTokens -43.31%（cacheRead 均值 48076.8 → 22348.8，-53.51%）；full 截断事件 24 次（log_anomaly 14, log_parse 6, log_search 4；max shownLines 57 ≤ 60，max shownBytes 8171 ≤ 8192），p7_off 0 次；公开 trace 中 log_search 非空 evidenceRefs：full 22/28 records（555 refs），p7_off 33/39（541 refs），v1 为 0（修复前）。
+- 离线复核：`recompute_published.py` 对 `p4-golden-v2-full`、`p4-golden-v2-p7-off`、`p4-golden-full`、`p4-golden-p7-off` 全部 exit 0（15/15/9/9 行 verified；moduleMatch 15/15、15/15、9/9、9/9）；v1 18 个报告快照从本地归档补齐并先与 v1 results 全量比对一致。
+- 自动测试（实跑，最终回归见下）：TS vitest `16 files / 172 tests passed`；`tsc --noEmit` exit 0；Python pytest `139 passed`；根仓库 `npm run check` exit 0。
+- 最终产物检查 `artifacts/raw/p4-v2/verify_final.py`：`ok=true`、`errors=[]`（两批 manifest 9/12/8 键与 15 runs、results 11 键与 15 行、reports/trace sha/usage/污染一致、v1 原产物 0 diff、104 个公开产物扫描无 API key/private-eval/32-hex/本地绝对路径命中、18 个 v1 快照校验、参考 JSON 前后 sha 与公开副本字节一致、无残留 `app.main` 进程）。
+- 预检与运行日志：`artifacts/raw/p4-v2/preflight-summary.json`、`batch-full.log`、`batch-p7-off.log`；预检 `PREFLIGHT_OK`。
+
+### 5. 遗留与下一步
+
+- 本阶段结果 commit 尚未提交（按用户授权等待确认后单独 commit；精确文件清单见汇报）。
+- 小样本（3 合成案例 × 5 次）与不可固定 temperature 决定只能做方向性解读，不宣称统计显著或生产 benchmark；证据三层校验不证明语义支撑；P7 知识层未实现；P1-off 基线、P5、P6、P8 TTY CLI 仍延期。
+- 若后续扩展案例或类别，需更新公开词表并同步 TS/Python parity 测试与参考 JSON 冻结协议。
+
+### 6. 后续修正
+
+（暂无）

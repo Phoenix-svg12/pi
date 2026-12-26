@@ -1,0 +1,112 @@
+{
+  "schemaVersion": 1,
+  "runId": "p4-golden-v2-full-case-02-r0",
+  "caseId": "case-02",
+  "config": "full",
+  "repeatIndex": 0,
+  "extractionStatus": "ok",
+  "terminationReason": "completed",
+  "exitCode": 0,
+  "turnCount": 4,
+  "latencyMsWall": 7634,
+  "usageTotals": {
+    "input": 20456,
+    "output": 1632,
+    "cacheRead": 29056,
+    "cacheWrite": 0
+  },
+  "auditSummary": {
+    "totalLines": 8,
+    "blockedCount": 1,
+    "reasonCodeCounts": {
+      "allowed": 7,
+      "unclassified": 1
+    },
+    "contaminationReasonCounts": {},
+    "contaminated": false
+  },
+  "report": {
+    "schemaVersion": 1,
+    "caseId": "case-02",
+    "candidates": [
+      {
+        "module": "inventory-svc",
+        "causeCode": "LOCK_CONTENTION",
+        "confidence": "confirmed",
+        "summary": "A deployment changed inventory reserve locking from row-level to table-level pessimistic locking at 14:11:30, causing lock waits on /inventory/reserve, p99 latency to jump from 95ms to ~2s, and widespread order-svc downstream timeouts.",
+        "evidenceRefs": [
+          {
+            "kind": "change",
+            "source": "changes.jsonl",
+            "locator": {
+              "line": 1,
+              "commit": "b7c8d9e"
+            },
+            "snippetHash": "dafde04101ffcf7a18934b77f34cd93b7a44ad420edae57d0a25710a57708208",
+            "excerpt": "perf: change inventory reserve lock from row to table-level pessimistic lock",
+            "verifiedExcerpt": "{\"commit\":\"b7c8d9e\",\"service\":\"inventory-svc\",\"ts\":\"2026-12-20T14:11:30.000Z\",\"author\":\"ci\",\"summary\":\"perf: change inventory reserve lock from row to table-level pessimistic lock\"}"
+          },
+          {
+            "kind": "log",
+            "source": "app.log",
+            "locator": {
+              "line": 46
+            },
+            "snippetHash": "856752b5da5e0797e5f341ac69c7f86f7fd61e6edbc445ffd0ace318790d012d",
+            "excerpt": "downstream call POST /inventory/reserve timeout after 2000ms target=inventory-svc (DOWNSTREAM_TIMEOUT)",
+            "verifiedExcerpt": "2026-12-20T14:11:30.000Z ERROR [order-svc] downstream call POST /inventory/reserve timeout after 2000ms target=inventory-svc (DOWNSTREAM_TIMEOUT)"
+          },
+          {
+            "kind": "metric",
+            "source": "metrics.jsonl",
+            "locator": {
+              "line": 7,
+              "metric": "downstream.p99_latency_ms",
+              "labels": {
+                "service": "inventory-svc",
+                "path": "/inventory/reserve"
+              },
+              "ts": "2026-12-20T14:12:00.000Z"
+            },
+            "snippetHash": "9e1d4ccdefa40f0110400bdbd86fbe46c285711f996345346541cb5301abbfd1",
+            "excerpt": "downstream.p99_latency_ms for inventory-svc /inventory/reserve rose to 1970ms",
+            "verifiedExcerpt": "{\"metric\":\"downstream.p99_latency_ms\",\"labels\":{\"service\":\"inventory-svc\",\"path\":\"/inventory/reserve\"},\"ts\":\"2026-12-20T14:12:00.000Z\",\"value\":1970}"
+          }
+        ]
+      },
+      {
+        "module": "order-svc",
+        "causeCode": "RETRY_STORM",
+        "confidence": "confirmed",
+        "summary": "After inventory reserve timeouts began, order-svc retried reserve calls repeatedly, with retry rate rising from 0.01 to 0.24 and retry attempts visible across orders, amplifying load.",
+        "evidenceRefs": [
+          {
+            "kind": "log",
+            "source": "app.log",
+            "locator": {
+              "line": 59
+            },
+            "snippetHash": "16157226bc84d2a50071360a93e7e80d676515e1c09059b982354d64f4d16304",
+            "excerpt": "retry reserve for orderId=ORD-4058 attempt=2 (RETRY_STORM)",
+            "verifiedExcerpt": "2026-12-20T14:11:56.000Z WARN  [order-svc] retry reserve for orderId=ORD-4058 attempt=2 (RETRY_STORM)"
+          },
+          {
+            "kind": "metric",
+            "source": "metrics.jsonl",
+            "locator": {
+              "line": 8,
+              "metric": "order.retry_rate",
+              "labels": {
+                "service": "order-svc"
+              },
+              "ts": "2026-12-20T14:12:00.000Z"
+            },
+            "snippetHash": "f62f74b5c5fd57e606766161b34eeda7f0d4c3ae48f43bf7945820a6b40d0fab",
+            "excerpt": "order-svc order.retry_rate rose to 0.16 at 14:12:00",
+            "verifiedExcerpt": "{\"metric\":\"order.retry_rate\",\"labels\":{\"service\":\"order-svc\"},\"ts\":\"2026-12-20T14:12:00.000Z\",\"value\":0.16}"
+          }
+        ]
+      }
+    ]
+  }
+}

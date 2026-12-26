@@ -1,0 +1,123 @@
+{
+  "schemaVersion": 1,
+  "runId": "p4-golden-v2-full-case-big-r2",
+  "caseId": "case-big",
+  "config": "full",
+  "repeatIndex": 2,
+  "extractionStatus": "ok",
+  "terminationReason": "completed",
+  "exitCode": 0,
+  "turnCount": 3,
+  "latencyMsWall": 6030,
+  "usageTotals": {
+    "input": 10707,
+    "output": 1588,
+    "cacheRead": 11648,
+    "cacheWrite": 0
+  },
+  "auditSummary": {
+    "totalLines": 5,
+    "blockedCount": 1,
+    "reasonCodeCounts": {
+      "allowed": 4,
+      "unclassified": 1
+    },
+    "contaminationReasonCounts": {},
+    "contaminated": false
+  },
+  "report": {
+    "schemaVersion": 1,
+    "caseId": "case-big",
+    "candidates": [
+      {
+        "module": "gateway-svc",
+        "causeCode": "HEAP_OOM",
+        "confidence": "confirmed",
+        "summary": "gateway-svc pod gateway-7f9c exhausted JVM heap after heap usage climbed to 0.89 (GC_PRESSURE) and then emitted repeated java.lang.OutOfMemoryError: Java heap space errors. jvm.heap.used_gb jumped from 2.55 to 7.2, consistent with the memory-footprint increase introduced by change d5e6f7a (feed prefetch batch size 200).",
+        "evidenceRefs": [
+          {
+            "kind": "log",
+            "source": "app.log",
+            "locator": {
+              "line": 181
+            },
+            "snippetHash": "8561160ebcf2d779836c4de486acc30de0fe992b8b544da3c32c8eb0e5ec4f90",
+            "excerpt": "2026-12-20T15:00:36.000Z WARN  [gateway-svc] heap usage high ratio=0.89 (GC_PRESSURE)",
+            "verifiedExcerpt": "2026-12-20T15:00:36.000Z WARN  [gateway-svc] heap usage high ratio=0.89 (GC_PRESSURE)"
+          },
+          {
+            "kind": "log",
+            "source": "app.log",
+            "locator": {
+              "line": 241
+            },
+            "snippetHash": "31428526297f7cb96ee7a7b7ee84c0c7033fb5c2c4ef27f8f4616552a61642be",
+            "excerpt": "2026-12-20T15:00:48.000Z WARN  [gateway-svc] heap usage high ratio=0.89 (GC_PRESSURE)",
+            "verifiedExcerpt": "2026-12-20T15:00:48.000Z WARN  [gateway-svc] heap usage high ratio=0.89 (GC_PRESSURE)"
+          },
+          {
+            "kind": "log",
+            "source": "app.log",
+            "locator": {
+              "line": 256
+            },
+            "snippetHash": "5b7ae15d888ffc0f142a75f477c7cbd328df4830f7fe31814aba055d29aa30fc",
+            "excerpt": "2026-12-20T15:00:51.000Z ERROR [gateway-svc] java.lang.OutOfMemoryError: Java heap space (OOM_HEAP) pod=gateway-7f9c",
+            "verifiedExcerpt": "2026-12-20T15:00:51.000Z ERROR [gateway-svc] java.lang.OutOfMemoryError: Java heap space (OOM_HEAP) pod=gateway-7f9c"
+          },
+          {
+            "kind": "log",
+            "source": "app.log",
+            "locator": {
+              "line": 266
+            },
+            "snippetHash": "33fb3c5f145d496a637869b828b4a131a0a566c2a9a53ad6ec8d19c4ff997b9a",
+            "excerpt": "2026-12-20T15:00:53.000Z ERROR [gateway-svc] java.lang.OutOfMemoryError: Java heap space (OOM_HEAP) pod=gateway-7f9c",
+            "verifiedExcerpt": "2026-12-20T15:00:53.000Z ERROR [gateway-svc] java.lang.OutOfMemoryError: Java heap space (OOM_HEAP) pod=gateway-7f9c"
+          },
+          {
+            "kind": "metric",
+            "source": "metrics.jsonl",
+            "locator": {
+              "line": 26,
+              "metric": "jvm.heap.used_gb",
+              "labels": {
+                "service": "gateway-svc"
+              },
+              "ts": "2026-12-20T17:05:00.000Z"
+            },
+            "snippetHash": "cf23df2d4af7beda18e3f262dbf6b72113e8ed11e9dd2f646bfaaf5a3773ba33",
+            "excerpt": "jvm.heap.used_gb{service=gateway-svc}=2.55 at 17:05",
+            "verifiedExcerpt": "{\"metric\":\"jvm.heap.used_gb\",\"labels\":{\"service\":\"gateway-svc\"},\"ts\":\"2026-12-20T17:05:00.000Z\",\"value\":2.55}"
+          },
+          {
+            "kind": "metric",
+            "source": "metrics.jsonl",
+            "locator": {
+              "line": 27,
+              "metric": "jvm.heap.used_gb",
+              "labels": {
+                "service": "gateway-svc"
+              },
+              "ts": "2026-12-20T17:10:00.000Z"
+            },
+            "snippetHash": "37e7041f2dc81df5735367bbf3fdca2ad29a52a580c7cad35c3628e12b2397da",
+            "excerpt": "jvm.heap.used_gb{service=gateway-svc}=7.2 at 17:10",
+            "verifiedExcerpt": "{\"metric\":\"jvm.heap.used_gb\",\"labels\":{\"service\":\"gateway-svc\"},\"ts\":\"2026-12-20T17:10:00.000Z\",\"value\":7.2}"
+          },
+          {
+            "kind": "change",
+            "source": "changes.jsonl",
+            "locator": {
+              "line": 1,
+              "commit": "d5e6f7a"
+            },
+            "snippetHash": "c36a06fc3cb702e7e449dfb57b9dd15b23129faa03bd208bd1ef4a7210d63f02",
+            "excerpt": "d5e6f7a gateway-svc: feat: enable feed prefetch batch size 200 (memory footprint increase)",
+            "verifiedExcerpt": "{\"commit\":\"d5e6f7a\",\"service\":\"gateway-svc\",\"ts\":\"2026-12-20T16:56:40.000Z\",\"author\":\"ci\",\"summary\":\"feat: enable feed prefetch batch size 200 (memory footprint increase)\"}"
+          }
+        ]
+      }
+    ]
+  }
+}

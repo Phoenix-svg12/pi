@@ -1,0 +1,239 @@
+{
+  "schemaVersion": 1,
+  "experimentId": "p4-golden-v2-full",
+  "createdAt": 1798246984356,
+  "gitSha": "5f0ac2229f99628d020287ec0452ce0fa2428967",
+  "model": "deepseek/deepseek-flash",
+  "params": {
+    "provider": "deepseek",
+    "model": "deepseek-flash",
+    "thinking": "low",
+    "temperature": "not_fixed_cli_unsupported",
+    "maxTurns": 24,
+    "totalTimeoutMs": 300000,
+    "p1Enabled": true,
+    "p2Enabled": true,
+    "p7Enabled": true,
+    "p8TaskStateEnabled": true,
+    "p3RetryEnabled": true,
+    "p3CircuitBreakerEnabled": true
+  },
+  "p8CompletionGateDisabled": true,
+  "runs": [
+    {
+      "runId": "p4-golden-v2-full-case-01-r0",
+      "caseId": "case-01",
+      "repeatIndex": 0,
+      "config": "full",
+      "repoTracePath": "artifacts/traces/p4-golden-v2-full/p4-golden-v2-full-case-01-r0.jsonl",
+      "traceSha256": "cd2499666908c47ab7a1568c4bf10ebc90659d0f685970f98a22b06ad0d20274",
+      "inputFileSha256": {
+        "app.log": "bd0afdb44f8ff445ceea85497fb93662245079de800fb712946af2bdeb540878",
+        "metrics.jsonl": "1d608454ae69c7d1f0473eca5cab1b9bb3644cc319577127fb10490262f53a1a",
+        "changes.jsonl": "36ace76ad8ee439906407bed1b7d578491cd5cf50ca6c4badcd6931920504417"
+      },
+      "contaminated": false
+    },
+    {
+      "runId": "p4-golden-v2-full-case-01-r1",
+      "caseId": "case-01",
+      "repeatIndex": 1,
+      "config": "full",
+      "repoTracePath": "artifacts/traces/p4-golden-v2-full/p4-golden-v2-full-case-01-r1.jsonl",
+      "traceSha256": "7681c204ed1e6e921f629cde67e6d7c256dfbfc033423aba9cf763ea91388247",
+      "inputFileSha256": {
+        "app.log": "bd0afdb44f8ff445ceea85497fb93662245079de800fb712946af2bdeb540878",
+        "metrics.jsonl": "1d608454ae69c7d1f0473eca5cab1b9bb3644cc319577127fb10490262f53a1a",
+        "changes.jsonl": "36ace76ad8ee439906407bed1b7d578491cd5cf50ca6c4badcd6931920504417"
+      },
+      "contaminated": false
+    },
+    {
+      "runId": "p4-golden-v2-full-case-01-r2",
+      "caseId": "case-01",
+      "repeatIndex": 2,
+      "config": "full",
+      "repoTracePath": "artifacts/traces/p4-golden-v2-full/p4-golden-v2-full-case-01-r2.jsonl",
+      "traceSha256": "4574ce9007b42ff8004971121bee55d63a1606b94c4394509d02294db9de6e7d",
+      "inputFileSha256": {
+        "app.log": "bd0afdb44f8ff445ceea85497fb93662245079de800fb712946af2bdeb540878",
+        "metrics.jsonl": "1d608454ae69c7d1f0473eca5cab1b9bb3644cc319577127fb10490262f53a1a",
+        "changes.jsonl": "36ace76ad8ee439906407bed1b7d578491cd5cf50ca6c4badcd6931920504417"
+      },
+      "contaminated": false
+    },
+    {
+      "runId": "p4-golden-v2-full-case-01-r3",
+      "caseId": "case-01",
+      "repeatIndex": 3,
+      "config": "full",
+      "repoTracePath": "artifacts/traces/p4-golden-v2-full/p4-golden-v2-full-case-01-r3.jsonl",
+      "traceSha256": "cd9dfd350be5f7118a4e6d725a25a01b5d5117bc5be1a352a3bef3e25e4cc6f5",
+      "inputFileSha256": {
+        "app.log": "bd0afdb44f8ff445ceea85497fb93662245079de800fb712946af2bdeb540878",
+        "metrics.jsonl": "1d608454ae69c7d1f0473eca5cab1b9bb3644cc319577127fb10490262f53a1a",
+        "changes.jsonl": "36ace76ad8ee439906407bed1b7d578491cd5cf50ca6c4badcd6931920504417"
+      },
+      "contaminated": false
+    },
+    {
+      "runId": "p4-golden-v2-full-case-01-r4",
+      "caseId": "case-01",
+      "repeatIndex": 4,
+      "config": "full",
+      "repoTracePath": "artifacts/traces/p4-golden-v2-full/p4-golden-v2-full-case-01-r4.jsonl",
+      "traceSha256": "223c81bdba9485ca7fd7152247ac4527e8b2aac923fa3bdf838c346ed8b6dced",
+      "inputFileSha256": {
+        "app.log": "bd0afdb44f8ff445ceea85497fb93662245079de800fb712946af2bdeb540878",
+        "metrics.jsonl": "1d608454ae69c7d1f0473eca5cab1b9bb3644cc319577127fb10490262f53a1a",
+        "changes.jsonl": "36ace76ad8ee439906407bed1b7d578491cd5cf50ca6c4badcd6931920504417"
+      },
+      "contaminated": false
+    },
+    {
+      "runId": "p4-golden-v2-full-case-02-r0",
+      "caseId": "case-02",
+      "repeatIndex": 0,
+      "config": "full",
+      "repoTracePath": "artifacts/traces/p4-golden-v2-full/p4-golden-v2-full-case-02-r0.jsonl",
+      "traceSha256": "0bd56e7a085b2a493a7993b64357b3d184d59ca3ca1bd393949ff081547b2662",
+      "inputFileSha256": {
+        "app.log": "c6563bb8f820dff3680b630af47d914b606778a2a853ff41c8ebba2432fc303b",
+        "metrics.jsonl": "dcd84db62a0ad01de8a55bdc4d29ca4a65c8ef8ef7a0e1ed14f51e6a7c8ce469",
+        "changes.jsonl": "543760860d1bb2f5d9edacfbcdc2649804653e485a7dbbf1fd0ad9c960e3b2bc"
+      },
+      "contaminated": false
+    },
+    {
+      "runId": "p4-golden-v2-full-case-02-r1",
+      "caseId": "case-02",
+      "repeatIndex": 1,
+      "config": "full",
+      "repoTracePath": "artifacts/traces/p4-golden-v2-full/p4-golden-v2-full-case-02-r1.jsonl",
+      "traceSha256": "1e11d8666d7c56bd6a65812d6937a8e0bf1a4b1a589849c22747d2db5e803289",
+      "inputFileSha256": {
+        "app.log": "c6563bb8f820dff3680b630af47d914b606778a2a853ff41c8ebba2432fc303b",
+        "metrics.jsonl": "dcd84db62a0ad01de8a55bdc4d29ca4a65c8ef8ef7a0e1ed14f51e6a7c8ce469",
+        "changes.jsonl": "543760860d1bb2f5d9edacfbcdc2649804653e485a7dbbf1fd0ad9c960e3b2bc"
+      },
+      "contaminated": false
+    },
+    {
+      "runId": "p4-golden-v2-full-case-02-r2",
+      "caseId": "case-02",
+      "repeatIndex": 2,
+      "config": "full",
+      "repoTracePath": "artifacts/traces/p4-golden-v2-full/p4-golden-v2-full-case-02-r2.jsonl",
+      "traceSha256": "324c2d32d0f767e3663bbfd183f94d395145a4e4b1f1bdfa5ff559c25983b6ac",
+      "inputFileSha256": {
+        "app.log": "c6563bb8f820dff3680b630af47d914b606778a2a853ff41c8ebba2432fc303b",
+        "metrics.jsonl": "dcd84db62a0ad01de8a55bdc4d29ca4a65c8ef8ef7a0e1ed14f51e6a7c8ce469",
+        "changes.jsonl": "543760860d1bb2f5d9edacfbcdc2649804653e485a7dbbf1fd0ad9c960e3b2bc"
+      },
+      "contaminated": false
+    },
+    {
+      "runId": "p4-golden-v2-full-case-02-r3",
+      "caseId": "case-02",
+      "repeatIndex": 3,
+      "config": "full",
+      "repoTracePath": "artifacts/traces/p4-golden-v2-full/p4-golden-v2-full-case-02-r3.jsonl",
+      "traceSha256": "e7a5ac5b3dade31aa6663ba357d7907b3d67c14d010e421ef9b21847a53abc8b",
+      "inputFileSha256": {
+        "app.log": "c6563bb8f820dff3680b630af47d914b606778a2a853ff41c8ebba2432fc303b",
+        "metrics.jsonl": "dcd84db62a0ad01de8a55bdc4d29ca4a65c8ef8ef7a0e1ed14f51e6a7c8ce469",
+        "changes.jsonl": "543760860d1bb2f5d9edacfbcdc2649804653e485a7dbbf1fd0ad9c960e3b2bc"
+      },
+      "contaminated": false
+    },
+    {
+      "runId": "p4-golden-v2-full-case-02-r4",
+      "caseId": "case-02",
+      "repeatIndex": 4,
+      "config": "full",
+      "repoTracePath": "artifacts/traces/p4-golden-v2-full/p4-golden-v2-full-case-02-r4.jsonl",
+      "traceSha256": "33ad1ccb24a4de474c615e2ed6c01b71b17f1aaca6619ef2a455a7242468dd4e",
+      "inputFileSha256": {
+        "app.log": "c6563bb8f820dff3680b630af47d914b606778a2a853ff41c8ebba2432fc303b",
+        "metrics.jsonl": "dcd84db62a0ad01de8a55bdc4d29ca4a65c8ef8ef7a0e1ed14f51e6a7c8ce469",
+        "changes.jsonl": "543760860d1bb2f5d9edacfbcdc2649804653e485a7dbbf1fd0ad9c960e3b2bc"
+      },
+      "contaminated": false
+    },
+    {
+      "runId": "p4-golden-v2-full-case-big-r0",
+      "caseId": "case-big",
+      "repeatIndex": 0,
+      "config": "full",
+      "repoTracePath": "artifacts/traces/p4-golden-v2-full/p4-golden-v2-full-case-big-r0.jsonl",
+      "traceSha256": "d6e17dc57418fa72c57e59f4cf0c42d9786d079d17565b68dbd7455ff0235e5c",
+      "inputFileSha256": {
+        "app.log": "cea609ce4b8d681cbc6874bb03891f6ff461c70381aaa6e43ed3c2e514d22bc3",
+        "metrics.jsonl": "f24ffe3dbf39717dff0ebd46e4d950244c1385ff2157307661e558be3e5de268",
+        "changes.jsonl": "94cf70b382c0a7b95cdb1758213be6818ff132ff67333f749502dcf70e57bc49"
+      },
+      "contaminated": false
+    },
+    {
+      "runId": "p4-golden-v2-full-case-big-r1",
+      "caseId": "case-big",
+      "repeatIndex": 1,
+      "config": "full",
+      "repoTracePath": "artifacts/traces/p4-golden-v2-full/p4-golden-v2-full-case-big-r1.jsonl",
+      "traceSha256": "1f87ba05112b2acd2bf1d4876eb88a9599bb251dbff5b0dd2f2c78dac711b082",
+      "inputFileSha256": {
+        "app.log": "cea609ce4b8d681cbc6874bb03891f6ff461c70381aaa6e43ed3c2e514d22bc3",
+        "metrics.jsonl": "f24ffe3dbf39717dff0ebd46e4d950244c1385ff2157307661e558be3e5de268",
+        "changes.jsonl": "94cf70b382c0a7b95cdb1758213be6818ff132ff67333f749502dcf70e57bc49"
+      },
+      "contaminated": false
+    },
+    {
+      "runId": "p4-golden-v2-full-case-big-r2",
+      "caseId": "case-big",
+      "repeatIndex": 2,
+      "config": "full",
+      "repoTracePath": "artifacts/traces/p4-golden-v2-full/p4-golden-v2-full-case-big-r2.jsonl",
+      "traceSha256": "e2213109890ac6342af8b20144c633638129e0135fc2e95e72852bc4b7397854",
+      "inputFileSha256": {
+        "app.log": "cea609ce4b8d681cbc6874bb03891f6ff461c70381aaa6e43ed3c2e514d22bc3",
+        "metrics.jsonl": "f24ffe3dbf39717dff0ebd46e4d950244c1385ff2157307661e558be3e5de268",
+        "changes.jsonl": "94cf70b382c0a7b95cdb1758213be6818ff132ff67333f749502dcf70e57bc49"
+      },
+      "contaminated": false
+    },
+    {
+      "runId": "p4-golden-v2-full-case-big-r3",
+      "caseId": "case-big",
+      "repeatIndex": 3,
+      "config": "full",
+      "repoTracePath": "artifacts/traces/p4-golden-v2-full/p4-golden-v2-full-case-big-r3.jsonl",
+      "traceSha256": "d0367ebd97949679f03e00442d1689059c70dcaf8318b0c194236cdd5b4a26a3",
+      "inputFileSha256": {
+        "app.log": "cea609ce4b8d681cbc6874bb03891f6ff461c70381aaa6e43ed3c2e514d22bc3",
+        "metrics.jsonl": "f24ffe3dbf39717dff0ebd46e4d950244c1385ff2157307661e558be3e5de268",
+        "changes.jsonl": "94cf70b382c0a7b95cdb1758213be6818ff132ff67333f749502dcf70e57bc49"
+      },
+      "contaminated": false
+    },
+    {
+      "runId": "p4-golden-v2-full-case-big-r4",
+      "caseId": "case-big",
+      "repeatIndex": 4,
+      "config": "full",
+      "repoTracePath": "artifacts/traces/p4-golden-v2-full/p4-golden-v2-full-case-big-r4.jsonl",
+      "traceSha256": "abd5f15cebd7fc52da9b7c643e9ec5a267f27a7754fd84bf28c5562f411d42a8",
+      "inputFileSha256": {
+        "app.log": "cea609ce4b8d681cbc6874bb03891f6ff461c70381aaa6e43ed3c2e514d22bc3",
+        "metrics.jsonl": "f24ffe3dbf39717dff0ebd46e4d950244c1385ff2157307661e558be3e5de268",
+        "changes.jsonl": "94cf70b382c0a7b95cdb1758213be6818ff132ff67333f749502dcf70e57bc49"
+      },
+      "contaminated": false
+    }
+  ],
+  "validRepeats": {
+    "case-01": 5,
+    "case-02": 5,
+    "case-big": 5
+  }
+}

@@ -18,15 +18,14 @@
 
 ## 真实评测摘要（合成案例，非生产 benchmark）
 
-模型固定 `deepseek/deepseek-flash`、`--thinking low`（CLI 不支持固定 temperature）；`maxTurns=24`、`totalTimeoutMs=300000`，`P8_COMPLETION_GATE_ENABLED=false`。三个合成故障案例（连接池耗尽、下游超时+重试放大干扰、大日志 OOM）各跑 3 次，对比 `full`（P7 开）与 `p7_off`（仅关 P7，P1/P2 保持开）共 18 次运行。完整数据见 `tools/eval/README.md`、`artifacts/results/` 与 `docs/refactor-log.md`。
+模型固定 `deepseek/deepseek-flash`、`--thinking low`（CLI 不支持固定 temperature）；`maxTurns=24`、`totalTimeoutMs=300000`，`P8_COMPLETION_GATE_ENABLED=false`。
 
-- **运行完成度**：18/18 正常完成（`completed`），`0` 次污染、`0` 次超时；每批各有 9 次非白名单 `bash` 被 P1 以 L4 拦截。
-- **契约命中指标**：`full` macro `top1Hit/top3Hit/evidenceVerifiedRate = 0.333 / 0.333 / 0.969`，`p7_off = 0.222 / 0.333 / 1.000`。
-  - `case-01`/`case-02` 契约 `top1Hit` 为 0 的根因是模型自由文本 `causeCode` 不在预注册精确词表内（契约不做模糊匹配）。
-  - **非契约诊断**：两配置首候选 `module` 命中率均为 **9/9（100%）**，证据校验率接近 100%，说明根因方向与证据基本找对，差异集中在开放编码词表的词面一致性。
-- **P7 上下文收益**：`full` 相比 `p7_off` macro 输入 token 从 **66,579 降到 44,659（-32.92%）**；`case-big` 上 `top1Hit` 为 `1.0` vs `0.667`（`p7_off` 有 1 次标签漂移）；延迟方面 `case-big` 用 P7 更快但整体 macro 延迟略高（+16.47%），样本量仅每格 3 次，仅作方向性观察。
+**v2 协议（当前主结果，代码 `gitSha=5f0ac2229f99628d020287ec0452ce0fa2428967`）**：任务层 system prompt 公开 16 类通用 `causeCode` 分类词表（只含类别定义、不含案例映射），每个 run 额外发布 `artifacts/reports/<experimentId>/<runId>.json` 并提供冻结参考 JSON（`artifacts/eval-reference/`）以支持离线复算。三个合成故障案例（连接池耗尽、下游超时+重试放大干扰、大日志 OOM）各跑 5 次，对比 `full`（P7 开）与 `p7_off`（仅关 P7，P1/P2 保持开）共 30 次真实模型运行；30/30 正常完成、0 污染、0 超时。
 
-> 以上评测数字为 v1 批次结果，产生于截断逻辑修正前的代码 commit `2c0795d`；修复后 v2 重跑结果见后续更新。
+- **契约命中指标**：`full` 与 `p7_off` macro `top1Hit/top3Hit` 均为 `1.000`（各 15/15 命中）；macro `evidenceVerifiedRate` 为 `0.966667`（`full`，仅 1 个 run 有 4/8 条 `evidenceRefs` 未通过位置/哈希校验并被 P2 降级为 `speculative`）与 `1.000`（`p7_off`）。
+- **非契约诊断**：`top1ModuleMatch` 两配置均为 **15/15**；任何人 clone 后可用 `recompute_published.py` 基于公开报告 JSON、原始 fixtures 与冻结参考 JSON 复算两批全部 15 行指标（已实测全部通过）。
+- **P7 上下文收益**：`full` 相比 `p7_off` macro 输入 token 从 **69,878.533333 降到 39,612.333333（-43.31%）**（其中 `cacheRead` 均值从 48,076.8 降到 22,348.8，-53.51%）；输出 token 1700.333333 vs 1920.666667；macro 延迟 6966.333333 vs 7718.066667 ms，但各 case 方向不一致，每格仅 5 次样本，仅作方向性观察。
+- **历史 v1**：v1 协议（未公开 `causeCode` 别名表、每 case 3 次）的 `0.333/0.222` 等旧数字保留在 `tools/eval/README.md` 的 Legacy 小节中，不再作为主结果。
 
 ## 目录、测试与运行
 
@@ -52,6 +51,8 @@ node node_modules/typescript/bin/tsc --noEmit -p tools/incident-agent/tsconfig.j
 # 上游仓库级检查
 npm run check
 ```
+
+当前自动测试规模：TS vitest **172** 项（16 个测试文件）、Python pytest **139** 项（`tools/diag_service/tests` 与 `tools/eval/tests`），合计 **311** 项；本轮修复后已全部实测通过。
 
 真实运行需准备一份运行时 JSON（字段见 `docs/contracts.md` §1，含独立 loopback `baseUrl`、`caseToken`、双根路径、`shell.verified` 预检结果），启动 Python 服务后通过全局 Pi 1.11.0 加载扩展：
 

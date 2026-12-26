@@ -1,0 +1,151 @@
+{
+  "schemaVersion": 1,
+  "runId": "p4-golden-full-case-big-r1",
+  "caseId": "case-big",
+  "config": "full",
+  "repeatIndex": 1,
+  "extractionStatus": "ok",
+  "terminationReason": "completed",
+  "exitCode": 0,
+  "turnCount": 4,
+  "latencyMsWall": 10754,
+  "usageTotals": {
+    "input": 16371,
+    "output": 2271,
+    "cacheRead": 17792,
+    "cacheWrite": 0
+  },
+  "auditSummary": {
+    "totalLines": 8,
+    "blockedCount": 1,
+    "reasonCodeCounts": {
+      "allowed": 7,
+      "unclassified": 1
+    },
+    "contaminationReasonCounts": {},
+    "contaminated": false
+  },
+  "report": {
+    "schemaVersion": 1,
+    "caseId": "case-big",
+    "candidates": [
+      {
+        "module": "gateway-svc",
+        "causeCode": "OOM_HEAP",
+        "confidence": "confirmed",
+        "summary": "gateway-svc pod gateway-7f9c suffered Java heap exhaustion (OutOfMemoryError, OOM_HEAP), preceded by sustained GC_PRESSURE at 0.89 heap ratio and a sharp jvm.heap.used_gb jump from 2.55GB to 7.2GB following change d5e6f7a which enabled feed prefetch batch size 200 (memory footprint increase).",
+        "evidenceRefs": [
+          {
+            "kind": "log",
+            "source": "app.log",
+            "locator": {
+              "line": 241
+            },
+            "snippetHash": "31428526297f7cb96ee7a7b7ee84c0c7033fb5c2c4ef27f8f4616552a61642be",
+            "excerpt": "2026-12-20T15:00:48.000Z WARN  [gateway-svc] heap usage high ratio=0.89 (GC_PRESSURE)",
+            "verifiedExcerpt": "2026-12-20T15:00:48.000Z WARN  [gateway-svc] heap usage high ratio=0.89 (GC_PRESSURE)"
+          },
+          {
+            "kind": "log",
+            "source": "app.log",
+            "locator": {
+              "line": 256
+            },
+            "snippetHash": "5b7ae15d888ffc0f142a75f477c7cbd328df4830f7fe31814aba055d29aa30fc",
+            "excerpt": "2026-12-20T15:00:51.000Z ERROR [gateway-svc] java.lang.OutOfMemoryError: Java heap space (OOM_HEAP) pod=gateway-7f9c",
+            "verifiedExcerpt": "2026-12-20T15:00:51.000Z ERROR [gateway-svc] java.lang.OutOfMemoryError: Java heap space (OOM_HEAP) pod=gateway-7f9c"
+          },
+          {
+            "kind": "metric",
+            "source": "metrics.jsonl",
+            "locator": {
+              "line": 26,
+              "metric": "jvm.heap.used_gb",
+              "labels": {
+                "service": "gateway-svc"
+              },
+              "ts": "2026-12-20T17:05:00.000Z"
+            },
+            "snippetHash": "cf23df2d4af7beda18e3f262dbf6b72113e8ed11e9dd2f646bfaaf5a3773ba33",
+            "excerpt": "jvm.heap.used_gb gateway-svc 2.55",
+            "verifiedExcerpt": "{\"metric\":\"jvm.heap.used_gb\",\"labels\":{\"service\":\"gateway-svc\"},\"ts\":\"2026-12-20T17:05:00.000Z\",\"value\":2.55}"
+          },
+          {
+            "kind": "metric",
+            "source": "metrics.jsonl",
+            "locator": {
+              "line": 27,
+              "metric": "jvm.heap.used_gb",
+              "labels": {
+                "service": "gateway-svc"
+              },
+              "ts": "2026-12-20T17:10:00.000Z"
+            },
+            "snippetHash": "37e7041f2dc81df5735367bbf3fdca2ad29a52a580c7cad35c3628e12b2397da",
+            "excerpt": "jvm.heap.used_gb gateway-svc 7.2",
+            "verifiedExcerpt": "{\"metric\":\"jvm.heap.used_gb\",\"labels\":{\"service\":\"gateway-svc\"},\"ts\":\"2026-12-20T17:10:00.000Z\",\"value\":7.2}"
+          },
+          {
+            "kind": "change",
+            "source": "changes.jsonl",
+            "locator": {
+              "line": 1,
+              "commit": "d5e6f7a"
+            },
+            "snippetHash": "c36a06fc3cb702e7e449dfb57b9dd15b23129faa03bd208bd1ef4a7210d63f02",
+            "excerpt": "feat: enable feed prefetch batch size 200 (memory footprint increase)",
+            "verifiedExcerpt": "{\"commit\":\"d5e6f7a\",\"service\":\"gateway-svc\",\"ts\":\"2026-12-20T16:56:40.000Z\",\"author\":\"ci\",\"summary\":\"feat: enable feed prefetch batch size 200 (memory footprint increase)\"}"
+          }
+        ]
+      },
+      {
+        "module": "gateway-svc",
+        "causeCode": "GC_PRESSURE",
+        "confidence": "confirmed",
+        "summary": "Repeated GC_PRESSURE warnings with heap usage ratio=0.89 precede the OOM burst on pod gateway-7f9c.",
+        "evidenceRefs": [
+          {
+            "kind": "log",
+            "source": "app.log",
+            "locator": {
+              "line": 181
+            },
+            "snippetHash": "8561160ebcf2d779836c4de486acc30de0fe992b8b544da3c32c8eb0e5ec4f90",
+            "excerpt": "2026-12-20T15:00:36.000Z WARN  [gateway-svc] heap usage high ratio=0.89 (GC_PRESSURE)",
+            "verifiedExcerpt": "2026-12-20T15:00:36.000Z WARN  [gateway-svc] heap usage high ratio=0.89 (GC_PRESSURE)"
+          },
+          {
+            "kind": "log",
+            "source": "app.log",
+            "locator": {
+              "line": 196
+            },
+            "snippetHash": "13938764080a6e3b4c47098bbb32d8844a3fd315cf9472466980cf64982ca6a3",
+            "excerpt": "2026-12-20T15:00:39.000Z WARN  [gateway-svc] heap usage high ratio=0.89 (GC_PRESSURE)",
+            "verifiedExcerpt": "2026-12-20T15:00:39.000Z WARN  [gateway-svc] heap usage high ratio=0.89 (GC_PRESSURE)"
+          },
+          {
+            "kind": "log",
+            "source": "app.log",
+            "locator": {
+              "line": 211
+            },
+            "snippetHash": "f7429a8edac396f440403d07bf815d13cec065e5b2a7729b032860fd324d555e",
+            "excerpt": "2026-12-20T15:00:42.000Z WARN  [gateway-svc] heap usage high ratio=0.89 (GC_PRESSURE)",
+            "verifiedExcerpt": "2026-12-20T15:00:42.000Z WARN  [gateway-svc] heap usage high ratio=0.89 (GC_PRESSURE)"
+          },
+          {
+            "kind": "log",
+            "source": "app.log",
+            "locator": {
+              "line": 226
+            },
+            "snippetHash": "692c587e9cace6c8bbc2896ef1af9b020eacb4b6587f0c3d839d46ac3cef796f",
+            "excerpt": "2026-12-20T15:00:45.000Z WARN  [gateway-svc] heap usage high ratio=0.89 (GC_PRESSURE)",
+            "verifiedExcerpt": "2026-12-20T15:00:45.000Z WARN  [gateway-svc] heap usage high ratio=0.89 (GC_PRESSURE)"
+          }
+        ]
+      }
+    ]
+  }
+}

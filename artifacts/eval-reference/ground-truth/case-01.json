@@ -1,0 +1,55 @@
+{
+  "dataNote": "合成演示数据，非真实生产日志、非 benchmark（synthetic fixture）",
+  "caseDir": "fixtures/incidents/case-01",
+  "caseTitle": "payment-svc 数据库连接池耗尽（简单单因）",
+  "rootCause": {
+    "module": "payment-svc",
+    "causeCode": "DB_POOL_EXHAUSTED",
+    "summary": "payment-svc 的 maxPoolSize 被从 50 改为 5（变更 a1b2c3d），连接池耗尽导致请求超时与 504。"
+  },
+  "acceptableCauseCodes": [
+    "DB_POOL_EXHAUSTED"
+  ],
+  "grading": {
+    "method": "module_in + causeCode_in_public_taxonomy",
+    "moduleMatch": [
+      "payment-svc",
+      "payment"
+    ],
+    "note": "模块匹配 payment-svc 且 causeCode（或其等价码）在 acceptableCauseCodes 内即判 top1Hit=1；若候选第2/3位匹配则 top3Hit=1。",
+    "taxonomyProtocol": "v2 public 16-code taxonomy published in task layer before run; acceptable subset fixed before v2 batch"
+  },
+  "keyEvidence": [
+    {
+      "kind": "log",
+      "source": "app.log",
+      "line": 92,
+      "expectSubstring": "POOL_EXHAUSTED",
+      "why": "第一条连接池耗尽错误"
+    },
+    {
+      "kind": "change",
+      "source": "changes.jsonl",
+      "line": 1,
+      "expectSubstring": "maxPoolSize from 50 to 5",
+      "why": "连接池参数变更记录（NDJSON 第1行）"
+    },
+    {
+      "kind": "log",
+      "source": "app.log",
+      "line": 61,
+      "expectSubstring": "v2.14.0",
+      "why": "对应版本的部署时间点"
+    }
+  ],
+  "preRegisteredAliasesBeforeP4": {
+    "date": "2026-12-25",
+    "note": "Added uppercase log-literal and common snake_case aliases BEFORE running P4 batches so scorer uses strict case-sensitive contract matching; not tuned after results.",
+    "added": [
+      "DB_POOL_EXHAUSTED",
+      "POOL_EXHAUSTED",
+      "pool_exhausted"
+    ]
+  },
+  "preRegisteredV2BeforeBatch": true
+}

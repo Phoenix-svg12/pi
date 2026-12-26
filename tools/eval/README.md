@@ -255,7 +255,69 @@ original runtime `scorer.load_ground_truth` outside-repository guard is unchange
 
 ## Results
 
-### P4-3 real Golden Corpus batches
+### v2 protocol results (public 16-code causeCode taxonomy, 5 repeats/case)
+
+- **Code under evaluation:** commit `5f0ac2229f99628d020287ec0452ce0fa2428967` (`gitSha` in both v2 manifests).
+- **Protocol:** the public 16-code `causeCode` taxonomy (`tools/incident-agent/src/context/cause-taxonomy.ts`) is appended to the task-layer system prompt for every case and both P7 settings; every run also publishes `artifacts/reports/<experimentId>/<runId>.json` (contract §8.3) and frozen reference answers are published under `artifacts/eval-reference/ground-truth/` for offline recomputation.
+- **Model and parameters:** provider `deepseek`, model `deepseek-flash` (`deepseek/deepseek-flash`), `--thinking low`; `temperature` is not fixed because the CLI does not expose it (`"temperature": "not_fixed_cli_unsupported"` in both manifests); `maxTurns=24` (the wrapper terminates on the 25th observed `turn_end`), `totalTimeoutMs=300000`; `P1_ENABLED=true`, `P2_ENABLED=true`, `P8_COMPLETION_GATE_ENABLED=false` in both configs, with `P7_ENABLED=true` for `full` and `P7_ENABLED=false` for `p7_off`.
+- **Corpus and runs:** 3 synthetic cases, planned repeats=5 each; actual valid/total = 5/5 per case per config (30 real model runs total; 0 contaminated, 0 `max_turns`, 0 `total_timeout`; all 30 ended `terminationReason=completed` and report extraction `ok`). This is a small synthetic corpus for engineering validation, not a production benchmark; with 5 repeats per cell the numbers are directional and do not support claims of statistical significance.
+- **Reference answers:** read only from `<外部私有目录>` at scoring time; their sha256 digests were identical before and after both batches, and the byte-identical copies are now in `artifacts/eval-reference/ground-truth/` (published only after the manifests were frozen).
+
+Run counts (per config; from `summarize_results.py` default JSON output):
+
+| config | totalRuns | invalidRuns | validRuns |
+|---|---|---|---|
+| full | 15 | 0 | 15 |
+| p7_off | 15 | 0 | 15 |
+
+Per-case and macro means (values copied verbatim from `summarize_results.py` default JSON output):
+
+| config | caseId | valid/total | mean top1Hit | mean top3Hit | mean evidenceVerifiedRate | mean inputTokens | mean outputTokens | mean latencyMs |
+|---|---|---|---|---|---|---|---|---|
+| full | case-01 | 5/5 | 1.0 | 1.0 | 1.0 | 31049.2 | 1564.2 | 6250.6 |
+| full | case-02 | 5/5 | 1.0 | 1.0 | 0.9 | 61556.2 | 2021.6 | 8619.2 |
+| full | case-big | 5/5 | 1.0 | 1.0 | 1.0 | 26231.6 | 1515.2 | 6029.2 |
+| full | macro | - | 1.0 | 1.0 | 0.966667 | 39612.333333 | 1700.333333 | 6966.333333 |
+| p7_off | case-01 | 5/5 | 1.0 | 1.0 | 1.0 | 54041.6 | 1395.2 | 5653.8 |
+| p7_off | case-02 | 5/5 | 1.0 | 1.0 | 1.0 | 87468.0 | 2389.2 | 9202.2 |
+| p7_off | case-big | 5/5 | 1.0 | 1.0 | 1.0 | 68126.0 | 1977.6 | 8298.2 |
+| p7_off | macro | - | 1.0 | 1.0 | 1.0 | 69878.533333 | 1920.666667 | 7718.066667 |
+
+Additional diagnostics:
+
+- **Non-contract `top1ModuleMatch`** (computed by `recompute_published.py` from the public report JSON and frozen `grading.moduleMatch`): `full` **15/15**, `p7_off` **15/15**; per case 5/5 in both configs. `recompute_published.py` also re-verified all 15 rows of each v2 batch (`top1Hit`/`top3Hit`/`evidenceVerifiedRate`, trace sha256, contamination, usage) from public artifacts and frozen reference answers.
+- **Token components:** contract `inputTokens` is `input + cacheRead + cacheWrite`; mean valid-run `usageTotals.cacheRead` macro was **22348.8** (`full`: case-01 15385.6, case-02 37657.6, case-big 14003.2) vs **48076.8** (`p7_off`: case-01 32256.0, case-02 62028.8, case-big 49945.6). Macro mean `inputTokens` changed from 69878.533333 (`p7_off`) to 39612.333333 (`full`, **-43.31%**) with per-case changes case-01 -42.55%, case-02 -29.62%, case-big -61.50%; cache-read mean changed -53.51%. Macro mean `outputTokens` changed from 1920.666667 to 1700.333333 and macro mean `latencyMs` from 7718.066667 to 6966.333333, but per-case latency directions are mixed (`full` vs `p7_off` ms: case-01 6250.6 vs 5653.8, case-02 8619.2 vs 9202.2, case-big 6029.2 vs 8298.2), so latency differences are directional only at n=5.
+- **P7 truncation and evidence index:** from local archived `pi-stderr.log`, `full` fired **24** `incident-p7 truncated` events across 15 runs (tool counts: `log_anomaly` 14, `log_parse` 6, `log_search` 4; max `shownLines` **57** <= 60, max `shownBytes` **8171** <= 8192); `p7_off` recorded **0** truncation events. Public traces under `artifacts/traces/p4-golden-v2-full` contain **28** `log_search` records, **22** with non-empty `evidenceRefs` (555 refs total); `p4-golden-v2-p7-off` has **39** `log_search` records, **33** with non-empty `evidenceRefs` (541 refs total). v1 left `log_search` trace `evidenceRefs` empty (0 records); the export fix in commit `91a878c` is reflected here.
+- **Audit:** P1 recorded 101 audit lines / 16 blocked unclassified `bash` calls in `full` and 116 / 15 in `p7_off`; no contamination reason code appeared in any run.
+
+**v1 vs v2 interpretation (based on the real v2 runs above):** In v1, contract `top1Hit` was 0.333333 (`full`) and 0.222222 (`p7_off`) because the private answers' acceptable `causeCode` strings were not public and the model wrote free-text slugs; v2 publishes the same 16 generic categories to every run in the task layer, and both configs now score macro `top1Hit=1.0` / `top3Hit=1.0` (15/15 runs in each config chose an accepted code; all 10 `case-02` runs chose `LOCK_CONTENTION`). The v2 hit metric therefore reflects cause-mechanism judgment rather than string-format guessing, but with 3 synthetic cases x 5 repeats it is still engineering evidence, not a production benchmark. Evidence verification stayed high: `p7_off` macro `evidenceVerifiedRate=1.0`; `full` macro is 0.966667 because one `full` run (`case-02-r3`) produced 4 of 8 `evidenceRefs` that failed locator/metadata or `snippetHash` checks (P2 downgraded that candidate to `speculative`); the other 14 `full` runs had `evidenceVerifiedRate=1.0`. The three-layer check proves location/content match only, not semantic support. The P7 token reduction remains clear in v2 (-43.31% macro `inputTokens`, -53.51% cache-read mean), while latency differences are mixed by case at n=5. The legacy v1 numbers are preserved unchanged below for history.
+
+Reproduction commands (use a new `--experiment-id`, e.g. `rerun-v2-001`, because the committed `p4-golden-v2-*` IDs already exist and `run_eval.py` refuses to overwrite them; pass the external private directory as `<外部私有目录>`):
+
+```bash
+npm i -g @earendil-works/pi-coding-agent@1.11.0   # first-time install of pinned global pi
+.venv/Scripts/python.exe tools/eval/run_eval.py \
+  --experiment-id rerun-v2-001 --config full \
+  --case case-01,case-02,case-big --repeats 5 \
+  --max-turns 24 --total-timeout-ms 300000 \
+  --ground-truth-dir <外部私有目录>
+
+.venv/Scripts/python.exe tools/eval/run_eval.py \
+  --experiment-id rerun-v2-001-p7-off --config p7_off \
+  --case case-01,case-02,case-big --repeats 5 \
+  --max-turns 24 --total-timeout-ms 300000 \
+  --ground-truth-dir <外部私有目录>
+
+.venv/Scripts/python.exe tools/eval/summarize_results.py \
+  artifacts/results/rerun-v2-001/results.jsonl
+```
+
+Notes: the model `temperature` cannot be pinned through the CLI (`"temperature": "not_fixed_cli_unsupported"`), so reruns reproduce the protocol and workflow, not bitwise-identical scores. If `node` / the global pi package are not in a standard PATH or npm layout, pass `--node-exe "<node.exe>" --cli-js "<cli.js>"` or set `INCIDENT_NODE_EXE` / `INCIDENT_CLI_JS`. Offline recomputation of the committed v2 batches from public artifacts is shown in the v2 protocol section above and in `artifacts/eval-reference/README.md`.
+
+### Legacy v1 protocol results (pre-taxonomy, 3 repeats/case)
+
+Historical v1 batches (pre-taxonomy, 3 repeats/case, gitSha `2c0795dc5fcbfc6371f05c0d773bf548b7180de4`); the numbers below are unchanged from the original commit. Frozen reference answers for offline recomputation are in `artifacts/eval-reference/ground-truth-v1/`; `artifacts/reports/p4-golden-full/` and `artifacts/reports/p4-golden-p7-off/` are post-hoc snapshots extracted offline from the local run archives (no model reruns) and verified against the committed v1 `results.jsonl` before publishing.
+
 
 - **Code under evaluation:** commit `2c0795dc5fcbfc6371f05c0d773bf548b7180de4` (`gitSha` in both
   manifests).
@@ -281,21 +343,21 @@ pi package are not in a standard PATH/npm layout on your machine, also export `I
 
 ```bash
 .venv/Scripts/python.exe tools/eval/run_eval.py \
-  --experiment-id p4-golden-full --config full \
+  --experiment-id rerun-v1-001 --config full \
   --case case-01,case-02,case-big --repeats 3 \
   --max-turns 24 --total-timeout-ms 300000 \
   --ground-truth-dir <外部私有目录>
 
 .venv/Scripts/python.exe tools/eval/run_eval.py \
-  --experiment-id p4-golden-p7-off --config p7_off \
+  --experiment-id rerun-v1-001-p7-off --config p7_off \
   --case case-01,case-02,case-big --repeats 3 \
   --max-turns 24 --total-timeout-ms 300000 \
   --ground-truth-dir <外部私有目录>
 
 .venv/Scripts/python.exe tools/eval/summarize_results.py \
-  artifacts/results/p4-golden-full/results.jsonl
+  artifacts/results/rerun-v1-001/results.jsonl
 .venv/Scripts/python.exe tools/eval/summarize_results.py \
-  artifacts/results/p4-golden-p7-off/results.jsonl
+  artifacts/results/rerun-v1-001-p7-off/results.jsonl
 ```
 
 Run counts (per config; copied from `summarize_results.py` default JSON output):
@@ -344,7 +406,7 @@ evidence. `evidenceVerifiedRate` macro was 0.968519 with P7 on vs 1.0 with P7 of
 external repository for supplementary validation. Those rules run outside this repository; their
 outcome is not part of the numbers above.
 
-### Non-contract diagnostic note (module-only matching)
+### Legacy non-contract diagnostic note (module-only matching)
 
 This note is a **non-contract, supplementary diagnostic** intended only to explain the contract
 `top1Hit` numbers. It does not change the scorer, manifest, or `results.jsonl`; contract scoring

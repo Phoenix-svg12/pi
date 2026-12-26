@@ -1,0 +1,110 @@
+{
+  "schemaVersion": 1,
+  "runId": "p4-golden-v2-p7-off-case-01-r3",
+  "caseId": "case-01",
+  "config": "p7_off",
+  "repeatIndex": 3,
+  "extractionStatus": "ok",
+  "terminationReason": "completed",
+  "exitCode": 0,
+  "turnCount": 3,
+  "latencyMsWall": 4523,
+  "usageTotals": {
+    "input": 29176,
+    "output": 1070,
+    "cacheRead": 9216,
+    "cacheWrite": 0
+  },
+  "auditSummary": {
+    "totalLines": 5,
+    "blockedCount": 1,
+    "reasonCodeCounts": {
+      "allowed": 4,
+      "unclassified": 1
+    },
+    "contaminationReasonCounts": {},
+    "contaminated": false
+  },
+  "report": {
+    "schemaVersion": 1,
+    "caseId": "case-01",
+    "candidates": [
+      {
+        "module": "payment-svc",
+        "causeCode": "DB_POOL_EXHAUSTED",
+        "confidence": "confirmed",
+        "summary": "HikariPool-1 maxPoolSize was lowered from 50 to 5 at 13:59, followed by connection acquisition timeouts (POOL_EXHAUSTED) and 504 slow requests.",
+        "evidenceRefs": [
+          {
+            "kind": "change",
+            "source": "changes.jsonl",
+            "locator": {
+              "line": 1,
+              "commit": "a1b2c3d"
+            },
+            "snippetHash": "44d464ff268aee1c5988aef53e36c4628c1ab79a1108b2f6177625d52e692e27",
+            "excerpt": "config: lower Hikari maxPoolSize from 50 to 5 for canary test",
+            "verifiedExcerpt": "{\"commit\":\"a1b2c3d\",\"service\":\"payment-svc\",\"ts\":\"2026-12-20T13:59:00.000Z\",\"author\":\"ci\",\"summary\":\"config: lower Hikari maxPoolSize from 50 to 5 for canary test\"}"
+          },
+          {
+            "kind": "metric",
+            "source": "metrics.jsonl",
+            "locator": {
+              "line": 10,
+              "metric": "db.pool.max",
+              "labels": {
+                "service": "payment-svc",
+                "pool": "HikariPool-1"
+              },
+              "ts": "2026-12-20T13:58:00.000Z"
+            },
+            "snippetHash": "ce4b57e4012bc6f4c7397b304a6e1ac239dc74421d4321f9a79f09957b6f805d",
+            "excerpt": "db.pool.max value 50 before change",
+            "verifiedExcerpt": "{\"metric\":\"db.pool.max\",\"labels\":{\"service\":\"payment-svc\",\"pool\":\"HikariPool-1\"},\"ts\":\"2026-12-20T13:58:00.000Z\",\"value\":50}"
+          },
+          {
+            "kind": "metric",
+            "source": "metrics.jsonl",
+            "locator": {
+              "line": 13,
+              "metric": "db.pool.max",
+              "labels": {
+                "service": "payment-svc",
+                "pool": "HikariPool-1"
+              },
+              "ts": "2026-12-20T13:59:00.000Z"
+            },
+            "snippetHash": "5c523fd268b78ec4c00511836e47fe169cbf458be4fd823d4814172e6ec562c2",
+            "excerpt": "db.pool.max value 5 after change",
+            "verifiedExcerpt": "{\"metric\":\"db.pool.max\",\"labels\":{\"service\":\"payment-svc\",\"pool\":\"HikariPool-1\"},\"ts\":\"2026-12-20T13:59:00.000Z\",\"value\":5}"
+          },
+          {
+            "kind": "log",
+            "source": "app.log",
+            "locator": {
+              "line": 92
+            },
+            "snippetHash": "609ba24d84c4d4d00035137479d16f5a02f5cb3e2dd20e1e22339088901a7476",
+            "excerpt": "HikariPool-1 Connection is not available, request timed out after 30012ms (POOL_EXHAUSTED)",
+            "verifiedExcerpt": "2026-12-20T14:02:40.000Z ERROR [payment-svc] HikariPool-1 Connection is not available, request timed out after 30012ms (POOL_EXHAUSTED)"
+          },
+          {
+            "kind": "metric",
+            "source": "metrics.jsonl",
+            "locator": {
+              "line": 27,
+              "metric": "http.p95_latency_ms",
+              "labels": {
+                "service": "payment-svc"
+              },
+              "ts": "2026-12-20T14:03:00.000Z"
+            },
+            "snippetHash": "53c0c2348c3467e5c66f56269496d125517cf5e764d96a7e7a421ea6cdf4bc2a",
+            "excerpt": "http.p95_latency_ms shifted to 3440",
+            "verifiedExcerpt": "{\"metric\":\"http.p95_latency_ms\",\"labels\":{\"service\":\"payment-svc\"},\"ts\":\"2026-12-20T14:03:00.000Z\",\"value\":3440}"
+          }
+        ]
+      }
+    ]
+  }
+}
