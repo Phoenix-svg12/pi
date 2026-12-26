@@ -1189,3 +1189,11 @@ for text in _iter_json_strings(validated):
 ### 6. 后续修正
 
 （暂无）
+
+---
+
+## Fork 专属 CI 配置（替代上游自动化工作流）
+
+- 在 fork 中移除了 `.github/workflows/` 下继承自上游的 21 个自动化工作流（模型目录发布、issue 机器人、mac/windows 发布、npm 审计等，避免在 fork 启用 Actions 后误触发发布流程或刷权限报错），只保留新增的 `.github/workflows/fork-ci.yml`（`name: fork-ci`）。
+- `fork-ci.yml` 在 `windows-latest` 上运行：Node 22 + Python 3.13、`npm ci --ignore-scripts`、用 `tools/ci/prepare-model-data.mjs` 从官方 `@earendil-works/pi-ai` 同版本 npm 包离线拷贝模型数据（含 `.manifest.json`）后，依次运行扩展 vitest、`tsc`、Python pytest（diag + eval）、上游 `npm run check`。本地已实测 `prepare-model-data.mjs` 成功且 `npm run check` exit 0。不在 CI 中跑需要真实 API Key 的模型评测批次（评测结果与离线复核脚本已公开在 `artifacts/`）。
+

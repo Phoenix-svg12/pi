@@ -1,6 +1,8 @@
 # Incident Triage Agent —— 基于 Pi 的线上故障根因排查二次开发
 
-> **二次开发声明**：本仓库是开源项目 [`earendil-works/pi`](https://github.com/earendil-works/pi) 的二次开发 fork，**不是原创框架**。上游基线提交：`8c9aa787aa4c4f57491f692a10b56f9bd355732b`（`PI_UPSTREAM_BASE_SHA`），改造分支：`feat/incident-triage`。下方保留了上游原始 README，本次新增的代码、服务与评测说明集中在 `tools/incident-agent/`、`tools/diag_service/`、`tools/eval/` 与 `docs/`。
+[![Fork CI](https://github.com/Phoenix-svg12/pi/actions/workflows/fork-ci.yml/badge.svg?branch=main)](https://github.com/Phoenix-svg12/pi/actions/workflows/fork-ci.yml)
+
+> **二次开发声明**：本仓库是开源项目 [`earendil-works/pi`](https://github.com/earendil-works/pi) 的二次开发 fork，**不是原创框架**。上游基线提交：`8c9aa787aa4c4f57491f692a10b56f9bd355732b`（`PI_UPSTREAM_BASE_SHA`），主开发分支：`main`（由 `feat/incident-triage` 经内部 PR 合入，上游基线保留在 `main` 之前的基线提交中可供对比）。下方保留了上游原始 README，本次新增的代码、服务与评测说明集中在 `tools/incident-agent/`、`tools/diag_service/`、`tools/eval/` 与 `docs/`。
 
 本 fork 在 Pi 的 coding-agent 扩展机制（jiti 直接加载 TypeScript 扩展、工具策略与上下文钩子）之上，构建了一个**只读受限现场的线上故障根因排查 Agent（Incident Triage）**：模型通过受控只读/搜索工具、自定义日志检索与 Python FastAPI 诊断服务分析案例目录（`app.log` + NDJSON 指标/变更记录），最终输出带可验证证据指针（`EvidenceRef`）的结构化根因报告。沙箱采用分支 **B**（无 Docker，应用层根路径与四级工具策略强制隔离，`P1_ENABLED` 始终为 `true`）。
 
