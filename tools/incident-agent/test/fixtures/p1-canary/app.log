@@ -1,0 +1,3 @@
+2026-01-01T00:00:00.000Z INFO  [canary-svc] started
+2026-01-01T00:00:05.000Z ERROR [canary-svc] synthetic error for P1 canary tests
+2026-01-01T00:00:10.000Z INFO  [canary-svc] stopped

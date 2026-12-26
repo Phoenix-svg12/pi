@@ -1,0 +1,163 @@
+{
+  "schemaVersion": 1,
+  "runId": "p4-golden-v2-p7-off-case-02-r3",
+  "caseId": "case-02",
+  "config": "p7_off",
+  "repeatIndex": 3,
+  "extractionStatus": "ok",
+  "terminationReason": "completed",
+  "exitCode": 0,
+  "turnCount": 5,
+  "latencyMsWall": 9239,
+  "usageTotals": {
+    "input": 23738,
+    "output": 2418,
+    "cacheRead": 67456,
+    "cacheWrite": 0
+  },
+  "auditSummary": {
+    "totalLines": 8,
+    "blockedCount": 1,
+    "reasonCodeCounts": {
+      "allowed": 7,
+      "unclassified": 1
+    },
+    "contaminationReasonCounts": {},
+    "contaminated": false
+  },
+  "report": {
+    "schemaVersion": 1,
+    "caseId": "case-02",
+    "candidates": [
+      {
+        "module": "inventory-svc",
+        "causeCode": "LOCK_CONTENTION",
+        "confidence": "confirmed",
+        "summary": "At 14:11:30 commit b7c8d9e changed the inventory reserve lock from row-level to table-level pessimistic locking; immediately afterward inventory-svc /inventory/reserve p99 latency jumped from 95ms to 1970ms, causing order-svc downstream calls to time out after 2000ms from 14:11:30 onward.",
+        "evidenceRefs": [
+          {
+            "kind": "change",
+            "source": "changes.jsonl",
+            "locator": {
+              "line": 1,
+              "commit": "b7c8d9e"
+            },
+            "snippetHash": "dafde04101ffcf7a18934b77f34cd93b7a44ad420edae57d0a25710a57708208",
+            "excerpt": "perf: change inventory reserve lock from row to table-level pessimistic lock",
+            "verifiedExcerpt": "{\"commit\":\"b7c8d9e\",\"service\":\"inventory-svc\",\"ts\":\"2026-12-20T14:11:30.000Z\",\"author\":\"ci\",\"summary\":\"perf: change inventory reserve lock from row to table-level pessimistic lock\"}"
+          },
+          {
+            "kind": "metric",
+            "source": "metrics.jsonl",
+            "locator": {
+              "line": 4,
+              "metric": "downstream.p99_latency_ms",
+              "labels": {
+                "service": "inventory-svc",
+                "path": "/inventory/reserve"
+              },
+              "ts": "2026-12-20T14:11:00.000Z"
+            },
+            "snippetHash": "09a18b9c397de99d70f03b71a70680d3680b2ead9b7c04c5511433454b0bad1b",
+            "excerpt": "downstream.p99_latency_ms inventory-svc /inventory/reserve = 95ms at 14:11",
+            "verifiedExcerpt": "{\"metric\":\"downstream.p99_latency_ms\",\"labels\":{\"service\":\"inventory-svc\",\"path\":\"/inventory/reserve\"},\"ts\":\"2026-12-20T14:11:00.000Z\",\"value\":95}"
+          },
+          {
+            "kind": "metric",
+            "source": "metrics.jsonl",
+            "locator": {
+              "line": 7,
+              "metric": "downstream.p99_latency_ms",
+              "labels": {
+                "service": "inventory-svc",
+                "path": "/inventory/reserve"
+              },
+              "ts": "2026-12-20T14:12:00.000Z"
+            },
+            "snippetHash": "9e1d4ccdefa40f0110400bdbd86fbe46c285711f996345346541cb5301abbfd1",
+            "excerpt": "downstream.p99_latency_ms inventory-svc /inventory/reserve = 1970ms at 14:12",
+            "verifiedExcerpt": "{\"metric\":\"downstream.p99_latency_ms\",\"labels\":{\"service\":\"inventory-svc\",\"path\":\"/inventory/reserve\"},\"ts\":\"2026-12-20T14:12:00.000Z\",\"value\":1970}"
+          },
+          {
+            "kind": "log",
+            "source": "app.log",
+            "locator": {
+              "line": 46
+            },
+            "snippetHash": "856752b5da5e0797e5f341ac69c7f86f7fd61e6edbc445ffd0ace318790d012d",
+            "excerpt": "ERROR downstream call POST /inventory/reserve timeout after 2000ms target=inventory-svc",
+            "verifiedExcerpt": "2026-12-20T14:11:30.000Z ERROR [order-svc] downstream call POST /inventory/reserve timeout after 2000ms target=inventory-svc (DOWNSTREAM_TIMEOUT)"
+          },
+          {
+            "kind": "log",
+            "source": "app.log",
+            "locator": {
+              "line": 148
+            },
+            "snippetHash": "540790b7101db2e41fdbb9dabc0050da977809537d0243c69396c47d7c54f786",
+            "excerpt": "ERROR downstream call POST /inventory/reserve timeout after 2000ms target=inventory-svc",
+            "verifiedExcerpt": "2026-12-20T14:14:54.000Z ERROR [order-svc] downstream call POST /inventory/reserve timeout after 2000ms target=inventory-svc (DOWNSTREAM_TIMEOUT)"
+          }
+        ]
+      },
+      {
+        "module": "order-svc",
+        "causeCode": "RETRY_STORM",
+        "confidence": "confirmed",
+        "summary": "order-svc retry rate rose from 0.01 to 0.16 and continued climbing to 0.30, with repeated retry reserve attempts logged, amplifying load on the already lock-contended inventory-svc.",
+        "evidenceRefs": [
+          {
+            "kind": "metric",
+            "source": "metrics.jsonl",
+            "locator": {
+              "line": 5,
+              "metric": "order.retry_rate",
+              "labels": {
+                "service": "order-svc"
+              },
+              "ts": "2026-12-20T14:11:00.000Z"
+            },
+            "snippetHash": "17b71821f9d9d3492f5ebb524e7ed7174d54151192f7e493e1a561fc27f8f2f8",
+            "excerpt": "order.retry_rate = 0.01",
+            "verifiedExcerpt": "{\"metric\":\"order.retry_rate\",\"labels\":{\"service\":\"order-svc\"},\"ts\":\"2026-12-20T14:11:00.000Z\",\"value\":0.01}"
+          },
+          {
+            "kind": "metric",
+            "source": "metrics.jsonl",
+            "locator": {
+              "line": 8,
+              "metric": "order.retry_rate",
+              "labels": {
+                "service": "order-svc"
+              },
+              "ts": "2026-12-20T14:12:00.000Z"
+            },
+            "snippetHash": "f62f74b5c5fd57e606766161b34eeda7f0d4c3ae48f43bf7945820a6b40d0fab",
+            "excerpt": "order.retry_rate = 0.16",
+            "verifiedExcerpt": "{\"metric\":\"order.retry_rate\",\"labels\":{\"service\":\"order-svc\"},\"ts\":\"2026-12-20T14:12:00.000Z\",\"value\":0.16}"
+          },
+          {
+            "kind": "log",
+            "source": "app.log",
+            "locator": {
+              "line": 59
+            },
+            "snippetHash": "16157226bc84d2a50071360a93e7e80d676515e1c09059b982354d64f4d16304",
+            "excerpt": "WARN retry reserve for orderId=ORD-4058 attempt=2 (RETRY_STORM)",
+            "verifiedExcerpt": "2026-12-20T14:11:56.000Z WARN  [order-svc] retry reserve for orderId=ORD-4058 attempt=2 (RETRY_STORM)"
+          },
+          {
+            "kind": "log",
+            "source": "app.log",
+            "locator": {
+              "line": 150
+            },
+            "snippetHash": "92a7b06e731b817ae22bb6a5f460d50b6820d8491e1ad3e357731522a8734c35",
+            "excerpt": "WARN retry reserve for orderId=ORD-4149 attempt=3 (RETRY_STORM)",
+            "verifiedExcerpt": "2026-12-20T14:14:58.000Z WARN  [order-svc] retry reserve for orderId=ORD-4149 attempt=3 (RETRY_STORM)"
+          }
+        ]
+      }
+    ]
+  }
+}

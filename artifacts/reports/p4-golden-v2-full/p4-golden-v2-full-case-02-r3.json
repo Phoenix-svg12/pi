@@ -1,0 +1,140 @@
+{
+  "schemaVersion": 1,
+  "runId": "p4-golden-v2-full-case-02-r3",
+  "caseId": "case-02",
+  "config": "full",
+  "repeatIndex": 3,
+  "extractionStatus": "ok",
+  "terminationReason": "completed",
+  "exitCode": 0,
+  "turnCount": 6,
+  "latencyMsWall": 10045,
+  "usageTotals": {
+    "input": 28581,
+    "output": 2509,
+    "cacheRead": 56192,
+    "cacheWrite": 0
+  },
+  "auditSummary": {
+    "totalLines": 10,
+    "blockedCount": 1,
+    "reasonCodeCounts": {
+      "allowed": 9,
+      "unclassified": 1
+    },
+    "contaminationReasonCounts": {},
+    "contaminated": false
+  },
+  "report": {
+    "schemaVersion": 1,
+    "caseId": "case-02",
+    "candidates": [
+      {
+        "module": "inventory-svc",
+        "causeCode": "LOCK_CONTENTION",
+        "confidence": "speculative",
+        "summary": "A deployment at 14:11:30 changed the inventory reserve lock from row-level to table-level pessimistic locking, immediately causing lock contention and reserve latency to spike from 95ms to ~2s, producing downstream timeouts in order-svc.",
+        "evidenceRefs": [
+          {
+            "kind": "change",
+            "source": "changes.jsonl",
+            "locator": {
+              "commit": "b7c8d9e"
+            },
+            "snippetHash": "dafde04101ffcf7a18934b77f34cd93b7a44ad420edae57d0a25710a57708208",
+            "excerpt": "inventory-svc perf: change inventory reserve lock from row to table-level pessimistic lock at 2026-12-20T14:11:30.000Z"
+          },
+          {
+            "kind": "metric",
+            "source": "metrics.jsonl",
+            "locator": {
+              "metric": "downstream.p99_latency_ms",
+              "labels": {
+                "service": "inventory-svc",
+                "path": "/inventory/reserve"
+              },
+              "ts": "2026-12-20T14:12:00.000Z"
+            },
+            "snippetHash": "9e1d4ccdefa40f0110400bdbd86fbe46c285711f996345346541cb5301abbfd1",
+            "excerpt": "downstream.p99_latency_ms for inventory-svc /inventory/reserve rises to 1970 at 14:12:00"
+          },
+          {
+            "kind": "metric",
+            "source": "metrics.jsonl",
+            "locator": {
+              "metric": "downstream.p99_latency_ms",
+              "labels": {
+                "service": "inventory-svc",
+                "path": "/inventory/reserve"
+              },
+              "ts": "2026-12-20T14:19:00.000Z"
+            },
+            "snippetHash": "455034800f4e89b479f13225a9181106754026c6db665431ac29b64ad5bf29ae",
+            "excerpt": "downstream.p99_latency_ms for inventory-svc /inventory/reserve reaches 2390 at 14:19:00"
+          },
+          {
+            "kind": "log",
+            "source": "app.log",
+            "locator": {
+              "line": 46
+            },
+            "snippetHash": "856752b5da5e0797e5f341ac69c7f86f7fd61e6edbc445ffd0ace318790d012d",
+            "excerpt": "2026-12-20T14:11:30.000Z ERROR [order-svc] downstream call POST /inventory/reserve timeout after 2000ms target=inventory-svc (DOWNSTREAM_TIMEOUT)",
+            "verifiedExcerpt": "2026-12-20T14:11:30.000Z ERROR [order-svc] downstream call POST /inventory/reserve timeout after 2000ms target=inventory-svc (DOWNSTREAM_TIMEOUT)"
+          },
+          {
+            "kind": "log",
+            "source": "app.log",
+            "locator": {
+              "line": 49
+            },
+            "snippetHash": "e07f88c8d8408c0bc2c480c54dc2dd40c61d1bfdffc23bde2060d884d69a04f4",
+            "excerpt": "2026-12-20T14:11:36.000Z ERROR [order-svc] downstream call POST /inventory/reserve timeout after 2000ms target=inventory-svc (DOWNSTREAM_TIMEOUT)",
+            "verifiedExcerpt": "2026-12-20T14:11:36.000Z ERROR [order-svc] downstream call POST /inventory/reserve timeout after 2000ms target=inventory-svc (DOWNSTREAM_TIMEOUT)"
+          }
+        ]
+      },
+      {
+        "module": "order-svc",
+        "causeCode": "DOWNSTREAM_TIMEOUT",
+        "confidence": "speculative",
+        "summary": "order-svc repeatedly times out calling inventory-svc /inventory/reserve and retries increase; this is a symptom of the inventory-svc table-level lock contention rather than an independent order-svc fault.",
+        "evidenceRefs": [
+          {
+            "kind": "log",
+            "source": "app.log",
+            "locator": {
+              "line": 55
+            },
+            "snippetHash": "b631f04c925739a8322da3e521c67c94d1d3d1f58998fe528467df529c7524d5",
+            "excerpt": "2026-12-20T14:11:48.000Z ERROR [order-svc] downstream call POST /inventory/reserve timeout after 2000ms target=inventory-svc (DOWNSTREAM_TIMEOUT)",
+            "verifiedExcerpt": "2026-12-20T14:11:48.000Z ERROR [order-svc] downstream call POST /inventory/reserve timeout after 2000ms target=inventory-svc (DOWNSTREAM_TIMEOUT)"
+          },
+          {
+            "kind": "log",
+            "source": "app.log",
+            "locator": {
+              "line": 58
+            },
+            "snippetHash": "4d9f8f9d6e968caf47b9623e4073b1c0bc5bea807ba33bcad2259ed8d0667233",
+            "excerpt": "2026-12-20T14:11:54.000Z ERROR [order-svc] downstream call POST /inventory/reserve timeout after 2000ms target=inventory-svc (DOWNSTREAM_TIMEOUT)",
+            "verifiedExcerpt": "2026-12-20T14:11:54.000Z ERROR [order-svc] downstream call POST /inventory/reserve timeout after 2000ms target=inventory-svc (DOWNSTREAM_TIMEOUT)"
+          },
+          {
+            "kind": "metric",
+            "source": "metrics.jsonl",
+            "locator": {
+              "metric": "order.retry_rate",
+              "labels": {
+                "service": "order-svc"
+              },
+              "ts": "2026-12-20T14:12:00.000Z"
+            },
+            "snippetHash": "f62f74b5c5fd57e606766161b34eeda7f0d4c3ae48f43bf7945820a6b40d0fab",
+            "excerpt": "order.retry_rate for order-svc rises from 0.01 to 0.16 at 14:12:00"
+          }
+        ]
+      }
+    ]
+  }
+}

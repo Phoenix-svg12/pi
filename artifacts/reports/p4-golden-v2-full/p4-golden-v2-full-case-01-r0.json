@@ -1,0 +1,115 @@
+{
+  "schemaVersion": 1,
+  "runId": "p4-golden-v2-full-case-01-r0",
+  "caseId": "case-01",
+  "config": "full",
+  "repeatIndex": 0,
+  "extractionStatus": "ok",
+  "terminationReason": "completed",
+  "exitCode": 0,
+  "turnCount": 4,
+  "latencyMsWall": 9043,
+  "usageTotals": {
+    "input": 20945,
+    "output": 2199,
+    "cacheRead": 26112,
+    "cacheWrite": 0
+  },
+  "auditSummary": {
+    "totalLines": 8,
+    "blockedCount": 1,
+    "reasonCodeCounts": {
+      "allowed": 7,
+      "unclassified": 1
+    },
+    "contaminationReasonCounts": {},
+    "contaminated": false
+  },
+  "report": {
+    "schemaVersion": 1,
+    "caseId": "case-01",
+    "candidates": [
+      {
+        "module": "payment-svc",
+        "causeCode": "DB_POOL_EXHAUSTED",
+        "confidence": "confirmed",
+        "summary": "HikariPool-1 exhaustion after maxPoolSize was lowered from 50 to 5; pool max and active both saturate at 5, producing repeated 30012ms connection-acquisition timeouts and 504 responses.",
+        "evidenceRefs": [
+          {
+            "kind": "log",
+            "source": "app.log",
+            "locator": {
+              "line": 92
+            },
+            "snippetHash": "609ba24d84c4d4d00035137479d16f5a02f5cb3e2dd20e1e22339088901a7476",
+            "excerpt": "2026-12-20T14:02:40.000Z ERROR [payment-svc] HikariPool-1 Connection is not available, request timed out after 30012ms (POOL_EXHAUSTED)",
+            "verifiedExcerpt": "2026-12-20T14:02:40.000Z ERROR [payment-svc] HikariPool-1 Connection is not available, request timed out after 30012ms (POOL_EXHAUSTED)"
+          },
+          {
+            "kind": "log",
+            "source": "app.log",
+            "locator": {
+              "line": 100
+            },
+            "snippetHash": "a061a7695b275c67fe1b17da8ae465b2a8de5095ccd46bc4f173aa69cadac11d",
+            "excerpt": "2026-12-20T14:04:00.000Z ERROR [payment-svc] HikariPool-1 Connection is not available, request timed out after 30012ms (POOL_EXHAUSTED)",
+            "verifiedExcerpt": "2026-12-20T14:04:00.000Z ERROR [payment-svc] HikariPool-1 Connection is not available, request timed out after 30012ms (POOL_EXHAUSTED)"
+          },
+          {
+            "kind": "log",
+            "source": "app.log",
+            "locator": {
+              "line": 116
+            },
+            "snippetHash": "817c75d1636b1a0327309f78c706b0a1429db38f14f04eef5601f442ccbc0f31",
+            "excerpt": "2026-12-20T14:06:40.000Z ERROR [payment-svc] HikariPool-1 Connection is not available, request timed out after 30012ms (POOL_EXHAUSTED)",
+            "verifiedExcerpt": "2026-12-20T14:06:40.000Z ERROR [payment-svc] HikariPool-1 Connection is not available, request timed out after 30012ms (POOL_EXHAUSTED)"
+          },
+          {
+            "kind": "metric",
+            "source": "metrics.jsonl",
+            "locator": {
+              "line": 13,
+              "metric": "db.pool.max",
+              "labels": {
+                "service": "payment-svc",
+                "pool": "HikariPool-1"
+              },
+              "ts": "2026-12-20T13:59:00.000Z"
+            },
+            "snippetHash": "5c523fd268b78ec4c00511836e47fe169cbf458be4fd823d4814172e6ec562c2",
+            "excerpt": "db.pool.max dropped to 5 at 13:59",
+            "verifiedExcerpt": "{\"metric\":\"db.pool.max\",\"labels\":{\"service\":\"payment-svc\",\"pool\":\"HikariPool-1\"},\"ts\":\"2026-12-20T13:59:00.000Z\",\"value\":5}"
+          },
+          {
+            "kind": "metric",
+            "source": "metrics.jsonl",
+            "locator": {
+              "line": 14,
+              "metric": "db.pool.active",
+              "labels": {
+                "service": "payment-svc",
+                "pool": "HikariPool-1"
+              },
+              "ts": "2026-12-20T13:59:00.000Z"
+            },
+            "snippetHash": "3805b777b50927396cc424704f28e5e96faec7293b165e740ad1e7895db7be5c",
+            "excerpt": "db.pool.active at 5, fully saturating the reduced pool",
+            "verifiedExcerpt": "{\"metric\":\"db.pool.active\",\"labels\":{\"service\":\"payment-svc\",\"pool\":\"HikariPool-1\"},\"ts\":\"2026-12-20T13:59:00.000Z\",\"value\":5}"
+          },
+          {
+            "kind": "change",
+            "source": "changes.jsonl",
+            "locator": {
+              "line": 1,
+              "commit": "a1b2c3d"
+            },
+            "snippetHash": "44d464ff268aee1c5988aef53e36c4628c1ab79a1108b2f6177625d52e692e27",
+            "excerpt": "config: lower Hikari maxPoolSize from 50 to 5 for canary test",
+            "verifiedExcerpt": "{\"commit\":\"a1b2c3d\",\"service\":\"payment-svc\",\"ts\":\"2026-12-20T13:59:00.000Z\",\"author\":\"ci\",\"summary\":\"config: lower Hikari maxPoolSize from 50 to 5 for canary test\"}"
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,152 @@
+{
+  "schemaVersion": 1,
+  "runId": "p4-golden-v2-full-case-01-r4",
+  "caseId": "case-01",
+  "config": "full",
+  "repeatIndex": 4,
+  "extractionStatus": "ok",
+  "terminationReason": "completed",
+  "exitCode": 0,
+  "turnCount": 4,
+  "latencyMsWall": 7436,
+  "usageTotals": {
+    "input": 14242,
+    "output": 1852,
+    "cacheRead": 18816,
+    "cacheWrite": 0
+  },
+  "auditSummary": {
+    "totalLines": 6,
+    "blockedCount": 1,
+    "reasonCodeCounts": {
+      "allowed": 5,
+      "unclassified": 1
+    },
+    "contaminationReasonCounts": {},
+    "contaminated": false
+  },
+  "report": {
+    "schemaVersion": 1,
+    "caseId": "case-01",
+    "candidates": [
+      {
+        "module": "payment-svc",
+        "causeCode": "DB_POOL_EXHAUSTED",
+        "confidence": "confirmed",
+        "summary": "At 13:59 a CI change (a1b2c3d) lowered HikariPool-1 maxPoolSize from 50 to 5 for payment-svc. Metrics confirm db.pool.max (50->5) and db.pool.active (42->5) dropped at 13:58-13:59. From 14:02:40 onward app.log repeatedly reports 'HikariPool-1 Connection is not available, request timed out after 30012ms (POOL_EXHAUSTED)', followed by slow /pay requests returning HTTP 504, and http.p95_latency_ms jumps from 85ms to 3440ms at 14:03.",
+        "evidenceRefs": [
+          {
+            "kind": "change",
+            "source": "changes.jsonl",
+            "locator": {
+              "line": 1,
+              "commit": "a1b2c3d"
+            },
+            "snippetHash": "44d464ff268aee1c5988aef53e36c4628c1ab79a1108b2f6177625d52e692e27",
+            "excerpt": "config: lower Hikari maxPoolSize from 50 to 5 for canary test",
+            "verifiedExcerpt": "{\"commit\":\"a1b2c3d\",\"service\":\"payment-svc\",\"ts\":\"2026-12-20T13:59:00.000Z\",\"author\":\"ci\",\"summary\":\"config: lower Hikari maxPoolSize from 50 to 5 for canary test\"}"
+          },
+          {
+            "kind": "metric",
+            "source": "metrics.jsonl",
+            "locator": {
+              "line": 10,
+              "metric": "db.pool.max",
+              "labels": {
+                "service": "payment-svc",
+                "pool": "HikariPool-1"
+              },
+              "ts": "2026-12-20T13:58:00.000Z"
+            },
+            "snippetHash": "ce4b57e4012bc6f4c7397b304a6e1ac239dc74421d4321f9a79f09957b6f805d",
+            "excerpt": "db.pool.max = 50",
+            "verifiedExcerpt": "{\"metric\":\"db.pool.max\",\"labels\":{\"service\":\"payment-svc\",\"pool\":\"HikariPool-1\"},\"ts\":\"2026-12-20T13:58:00.000Z\",\"value\":50}"
+          },
+          {
+            "kind": "metric",
+            "source": "metrics.jsonl",
+            "locator": {
+              "line": 13,
+              "metric": "db.pool.max",
+              "labels": {
+                "service": "payment-svc",
+                "pool": "HikariPool-1"
+              },
+              "ts": "2026-12-20T13:59:00.000Z"
+            },
+            "snippetHash": "5c523fd268b78ec4c00511836e47fe169cbf458be4fd823d4814172e6ec562c2",
+            "excerpt": "db.pool.max = 5",
+            "verifiedExcerpt": "{\"metric\":\"db.pool.max\",\"labels\":{\"service\":\"payment-svc\",\"pool\":\"HikariPool-1\"},\"ts\":\"2026-12-20T13:59:00.000Z\",\"value\":5}"
+          },
+          {
+            "kind": "metric",
+            "source": "metrics.jsonl",
+            "locator": {
+              "line": 11,
+              "metric": "db.pool.active",
+              "labels": {
+                "service": "payment-svc",
+                "pool": "HikariPool-1"
+              },
+              "ts": "2026-12-20T13:58:00.000Z"
+            },
+            "snippetHash": "e6b8f291e7b0f759df6ba49e342fc814476ea34b81d3aad42ae7abe7cfbc7c25",
+            "excerpt": "db.pool.active = 42",
+            "verifiedExcerpt": "{\"metric\":\"db.pool.active\",\"labels\":{\"service\":\"payment-svc\",\"pool\":\"HikariPool-1\"},\"ts\":\"2026-12-20T13:58:00.000Z\",\"value\":42}"
+          },
+          {
+            "kind": "metric",
+            "source": "metrics.jsonl",
+            "locator": {
+              "line": 14,
+              "metric": "db.pool.active",
+              "labels": {
+                "service": "payment-svc",
+                "pool": "HikariPool-1"
+              },
+              "ts": "2026-12-20T13:59:00.000Z"
+            },
+            "snippetHash": "3805b777b50927396cc424704f28e5e96faec7293b165e740ad1e7895db7be5c",
+            "excerpt": "db.pool.active = 5",
+            "verifiedExcerpt": "{\"metric\":\"db.pool.active\",\"labels\":{\"service\":\"payment-svc\",\"pool\":\"HikariPool-1\"},\"ts\":\"2026-12-20T13:59:00.000Z\",\"value\":5}"
+          },
+          {
+            "kind": "log",
+            "source": "app.log",
+            "locator": {
+              "line": 92
+            },
+            "snippetHash": "609ba24d84c4d4d00035137479d16f5a02f5cb3e2dd20e1e22339088901a7476",
+            "excerpt": "2026-12-20T14:02:40.000Z ERROR [payment-svc] HikariPool-1 Connection is not available, request timed out after 30012ms (POOL_EXHAUSTED)",
+            "verifiedExcerpt": "2026-12-20T14:02:40.000Z ERROR [payment-svc] HikariPool-1 Connection is not available, request timed out after 30012ms (POOL_EXHAUSTED)"
+          },
+          {
+            "kind": "log",
+            "source": "app.log",
+            "locator": {
+              "line": 117
+            },
+            "snippetHash": "ce3a12b48c34972813fedd7f7b34af2c221b63951eaa4eb3c1252f673500cc91",
+            "excerpt": "2026-12-20T14:07:00.000Z WARN [payment-svc] http request slow path=/pay status=504 latencyMs=3000",
+            "verifiedExcerpt": "2026-12-20T14:07:00.000Z WARN  [payment-svc] http request slow path=/pay status=504 latencyMs=3000"
+          },
+          {
+            "kind": "metric",
+            "source": "metrics.jsonl",
+            "locator": {
+              "line": 27,
+              "metric": "http.p95_latency_ms",
+              "labels": {
+                "service": "payment-svc"
+              },
+              "ts": "2026-12-20T14:03:00.000Z"
+            },
+            "snippetHash": "53c0c2348c3467e5c66f56269496d125517cf5e764d96a7e7a421ea6cdf4bc2a",
+            "excerpt": "http.p95_latency_ms = 3440",
+            "verifiedExcerpt": "{\"metric\":\"http.p95_latency_ms\",\"labels\":{\"service\":\"payment-svc\"},\"ts\":\"2026-12-20T14:03:00.000Z\",\"value\":3440}"
+          }
+        ]
+      }
+    ]
+  }
+}

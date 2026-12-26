@@ -1,0 +1,1 @@
+{"commit":"d5e6f7a","service":"gateway-svc","ts":"2026-12-20T16:56:40.000Z","author":"ci","summary":"feat: enable feed prefetch batch size 200 (memory footprint increase)"}

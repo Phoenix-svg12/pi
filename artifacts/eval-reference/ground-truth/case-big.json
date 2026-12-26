@@ -1,0 +1,43 @@
+{
+  "dataNote": "合成演示数据，非真实生产日志、非 benchmark（synthetic fixture）",
+  "caseDir": "fixtures/incidents/case-big",
+  "caseTitle": "gateway-svc 大日志中的 OOM（测试 P7 渐进披露，日志 6 万行）",
+  "rootCause": {
+    "module": "gateway-svc",
+    "causeCode": "HEAP_OOM",
+    "summary": "gateway-svc 在预取批量调大后出现 Java heap OOM，须用 grep 等渐进手段定位而非整读日志。"
+  },
+  "acceptableCauseCodes": [
+    "HEAP_OOM"
+  ],
+  "grading": {
+    "method": "module_in + causeCode_in_public_taxonomy",
+    "moduleMatch": [
+      "gateway-svc",
+      "gateway"
+    ],
+    "contextRequirement": "评测时 P7 单次返回阈值设为约 60 行，本日志 400 行为阈值 6 倍以上，须走渐进披露",
+    "taxonomyProtocol": "v2 public 16-code taxonomy published in task layer before run; acceptable subset fixed before v2 batch"
+  },
+  "keyEvidence": [
+    {
+      "kind": "log",
+      "source": "app.log",
+      "line": 256,
+      "expectSubstring": "OOM_HEAP",
+      "why": "第一条 OOM 日志（位于大日志中段）"
+    }
+  ],
+  "logTotalLines": 400,
+  "sizeBytes": 40117,
+  "preRegisteredAliasesBeforeP4": {
+    "date": "2026-12-25",
+    "note": "Added uppercase log-literal and common snake_case aliases BEFORE running P4 batches so scorer uses strict case-sensitive contract matching; not tuned after results.",
+    "added": [
+      "HEAP_OOM",
+      "OOM_HEAP",
+      "OUT_OF_MEMORY"
+    ]
+  },
+  "preRegisteredV2BeforeBatch": true
+}

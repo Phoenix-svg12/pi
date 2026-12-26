@@ -1,0 +1,58 @@
+{
+  "dataNote": "合成演示数据，非真实生产日志、非 benchmark（synthetic fixture）",
+  "caseDir": "fixtures/incidents/case-02",
+  "caseTitle": "inventory-svc 下游超时引发 order-svc 重试放大（含干扰）",
+  "rootCause": {
+    "module": "inventory-svc",
+    "causeCode": "downstream_timeout",
+    "summary": "inventory-svc 表锁变更导致 /inventory/reserve 超时（p99 飙升），order-svc 超时后重试放大。主根因在 inventory-svc 而非 order-svc 的 GC 或缓存。"
+  },
+  "acceptableCauseCodes": [
+    "downstream_timeout",
+    "downstream_timeout_retry_storm",
+    "inventory_timeout",
+    "下游超时",
+    "下游超时重试放大",
+    "DOWNSTREAM_TIMEOUT",
+    "DOWNSTREAM_TIMEOUT_RETRY_STORM"
+  ],
+  "grading": {
+    "method": "module_in + causeCode_in_aliases",
+    "moduleMatch": [
+      "inventory-svc",
+      "inventory"
+    ],
+    "rejectNote": "若主根因答成 order-svc 的 gc/内存或缓存问题，判 top1Hit=0（这是干扰项）。"
+  },
+  "keyEvidence": [
+    {
+      "kind": "log",
+      "source": "app.log",
+      "line": 46,
+      "expectSubstring": "DOWNSTREAM_TIMEOUT",
+      "why": "第一条下游超时"
+    },
+    {
+      "kind": "log",
+      "source": "app.log",
+      "line": 59,
+      "expectSubstring": "RETRY_STORM",
+      "why": "重试放大证据"
+    },
+    {
+      "kind": "change",
+      "source": "changes.jsonl",
+      "line": 1,
+      "expectSubstring": "table-level pessimistic lock",
+      "why": "inventory 表锁变更"
+    }
+  ],
+  "preRegisteredAliasesBeforeP4": {
+    "date": "2026-12-25",
+    "note": "Added uppercase log-literal and common snake_case aliases BEFORE running P4 batches so scorer uses strict case-sensitive contract matching; not tuned after results.",
+    "added": [
+      "DOWNSTREAM_TIMEOUT",
+      "DOWNSTREAM_TIMEOUT_RETRY_STORM"
+    ]
+  }
+}

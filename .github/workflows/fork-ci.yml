@@ -1,0 +1,55 @@
+name: fork-ci
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  incident-triage-checks:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install npm dependencies (ignore scripts)
+        run: npm ci --ignore-scripts
+
+      - name: Prepare offline model data from official pi-ai package
+        run: node tools/ci/prepare-model-data.mjs
+
+      - name: Setup Python venv and install diagnostic test dependencies
+        run: |
+          python -m venv .venv
+          .venv\Scripts\python.exe -m pip install --upgrade pip
+          .venv\Scripts\python.exe -m pip install -r tools/diag_service/requirements.txt httpx
+
+      - name: Run incident-agent extension vitest
+        run: node node_modules/vitest/dist/cli.js --run --config tools/incident-agent/vitest.config.ts
+
+      - name: Typecheck incident-agent extension
+        run: node node_modules/typescript/bin/tsc --noEmit -p tools/incident-agent/tsconfig.json
+
+      - name: Run Python pytest suites
+        run: .venv\Scripts\python.exe -m pytest -p no:cacheprovider tools/diag_service/tests tools/eval/tests -q
+
+      - name: Run repository root npm check
+        run: npm run check

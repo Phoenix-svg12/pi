@@ -1,0 +1,105 @@
+{
+  "schemaVersion": 1,
+  "runId": "p4-golden-v2-full-case-01-r1",
+  "caseId": "case-01",
+  "config": "full",
+  "repeatIndex": 1,
+  "extractionStatus": "ok",
+  "terminationReason": "completed",
+  "exitCode": 0,
+  "turnCount": 3,
+  "latencyMsWall": 5125,
+  "usageTotals": {
+    "input": 17370,
+    "output": 1168,
+    "cacheRead": 14592,
+    "cacheWrite": 0
+  },
+  "auditSummary": {
+    "totalLines": 6,
+    "blockedCount": 1,
+    "reasonCodeCounts": {
+      "allowed": 5,
+      "unclassified": 1
+    },
+    "contaminationReasonCounts": {},
+    "contaminated": false
+  },
+  "report": {
+    "schemaVersion": 1,
+    "caseId": "case-01",
+    "candidates": [
+      {
+        "module": "payment-svc",
+        "causeCode": "DB_POOL_EXHAUSTED",
+        "confidence": "confirmed",
+        "summary": "HikariPool-1 max pool size was reduced from 50 to 5 at 13:59, after which connections become unavailable with 30s acquisition timeouts from 14:02 onward, driving 504 responses and latency spikes.",
+        "evidenceRefs": [
+          {
+            "kind": "change",
+            "source": "changes.jsonl",
+            "locator": {
+              "line": 1,
+              "commit": "a1b2c3d"
+            },
+            "snippetHash": "44d464ff268aee1c5988aef53e36c4628c1ab79a1108b2f6177625d52e692e27",
+            "excerpt": "config: lower Hikari maxPoolSize from 50 to 5 for canary test",
+            "verifiedExcerpt": "{\"commit\":\"a1b2c3d\",\"service\":\"payment-svc\",\"ts\":\"2026-12-20T13:59:00.000Z\",\"author\":\"ci\",\"summary\":\"config: lower Hikari maxPoolSize from 50 to 5 for canary test\"}"
+          },
+          {
+            "kind": "metric",
+            "source": "metrics.jsonl",
+            "locator": {
+              "line": 13,
+              "metric": "db.pool.max",
+              "labels": {
+                "service": "payment-svc",
+                "pool": "HikariPool-1"
+              },
+              "ts": "2026-12-20T13:59:00.000Z"
+            },
+            "snippetHash": "5c523fd268b78ec4c00511836e47fe169cbf458be4fd823d4814172e6ec562c2",
+            "excerpt": "db.pool.max dropped to 5",
+            "verifiedExcerpt": "{\"metric\":\"db.pool.max\",\"labels\":{\"service\":\"payment-svc\",\"pool\":\"HikariPool-1\"},\"ts\":\"2026-12-20T13:59:00.000Z\",\"value\":5}"
+          },
+          {
+            "kind": "metric",
+            "source": "metrics.jsonl",
+            "locator": {
+              "line": 14,
+              "metric": "db.pool.active",
+              "labels": {
+                "service": "payment-svc",
+                "pool": "HikariPool-1"
+              },
+              "ts": "2026-12-20T13:59:00.000Z"
+            },
+            "snippetHash": "3805b777b50927396cc424704f28e5e96faec7293b165e740ad1e7895db7be5c",
+            "excerpt": "db.pool.active at 5 (at new cap)",
+            "verifiedExcerpt": "{\"metric\":\"db.pool.active\",\"labels\":{\"service\":\"payment-svc\",\"pool\":\"HikariPool-1\"},\"ts\":\"2026-12-20T13:59:00.000Z\",\"value\":5}"
+          },
+          {
+            "kind": "log",
+            "source": "app.log",
+            "locator": {
+              "line": 92
+            },
+            "snippetHash": "609ba24d84c4d4d00035137479d16f5a02f5cb3e2dd20e1e22339088901a7476",
+            "excerpt": "HikariPool-1 Connection is not available, request timed out after 30012ms (POOL_EXHAUSTED)",
+            "verifiedExcerpt": "2026-12-20T14:02:40.000Z ERROR [payment-svc] HikariPool-1 Connection is not available, request timed out after 30012ms (POOL_EXHAUSTED)"
+          },
+          {
+            "kind": "log",
+            "source": "app.log",
+            "locator": {
+              "line": 117
+            },
+            "snippetHash": "ce3a12b48c34972813fedd7f7b34af2c221b63951eaa4eb3c1252f673500cc91",
+            "excerpt": "http request slow path=/pay status=504 latencyMs=3000",
+            "verifiedExcerpt": "2026-12-20T14:07:00.000Z WARN  [payment-svc] http request slow path=/pay status=504 latencyMs=3000"
+          }
+        ]
+      }
+    ]
+  }
+}
