@@ -36,17 +36,17 @@ jobs:
       - name: Prepare offline model data from official pi-ai package
         run: node tools/ci/prepare-model-data.mjs
 
-      - name: Run incident-agent extension vitest
-        run: node node_modules/vitest/dist/cli.js --run --config tools/incident-agent/vitest.config.ts
-
-      - name: Typecheck incident-agent extension
-        run: node node_modules/typescript/bin/tsc --noEmit -p tools/incident-agent/tsconfig.json
-
       - name: Setup Python venv and install diagnostic test dependencies
         run: |
           python -m venv .venv
           .venv\Scripts\python.exe -m pip install --upgrade pip
           .venv\Scripts\python.exe -m pip install -r tools/diag_service/requirements.txt httpx
+
+      - name: Run incident-agent extension vitest
+        run: node node_modules/vitest/dist/cli.js --run --config tools/incident-agent/vitest.config.ts
+
+      - name: Typecheck incident-agent extension
+        run: node node_modules/typescript/bin/tsc --noEmit -p tools/incident-agent/tsconfig.json
 
       - name: Run Python pytest suites
         run: .venv\Scripts\python.exe -m pytest -p no:cacheprovider tools/diag_service/tests tools/eval/tests -q
