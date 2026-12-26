@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -15,6 +16,7 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 if str(EVAL_DIR) not in sys.path:
     sys.path.insert(0, str(EVAL_DIR))
 
+import cause_taxonomy  # noqa: E402
 import scorer  # noqa: E402
 
 CASE_ID = "case-test"
@@ -288,6 +290,59 @@ def test_token_usage_sums_input_cache_read_write_and_dedups() -> None:
     input_tokens, output_tokens = scorer.compute_token_usage(events)
     assert input_tokens == 10 + 5 + 2 + 7 + 1
     assert output_tokens == 3 + 4 + 1
+    totals = scorer.compute_usage_totals(events)
+    assert totals == {"input": 18, "output": 8, "cacheRead": 5, "cacheWrite": 2}
+    assert totals["input"] + totals["cacheRead"] + totals["cacheWrite"] == input_tokens
+    assert totals["output"] == output_tokens
+
+
+def test_public_cause_codes_match_typescript_taxonomy_in_order() -> None:
+    ts_path = REPO_ROOT / "tools" / "incident-agent" / "src" / "context" / "cause-taxonomy.ts"
+    source = ts_path.read_text(encoding="utf-8")
+    parsed = re.findall(r'code:\s*"([A-Z_]+)"', source)
+    assert len(parsed) == 16
+    assert parsed == cause_taxonomy.CAUSE_CODES
+    assert len(set(cause_taxonomy.CAUSE_CODES)) == 16
+
+
+def test_summarize_audit_counts_reason_codes_and_contamination() -> None:
+    audit = "\n".join(
+        [
+            json.dumps({"reasonCode": "allowed", "blocked": False}),
+            json.dumps({"reasonCode": "unclassified", "blocked": True}),
+            json.dumps({"reasonCode": "allowed", "blocked": False}),
+            json.dumps({"reasonCode": "read_outside_root", "blocked": True}),
+            json.dumps({"reasonCode": "sensitive_file", "blocked": True}),
+            json.dumps({"reasonCode": "read_outside_root", "blocked": True}),
+            "malformed line",
+            "[]",
+        ]
+    )
+    summary = scorer.summarize_audit(audit)
+    assert summary == {
+        "totalLines": 6,
+        "blockedCount": 4,
+        "reasonCodeCounts": {
+            "allowed": 2,
+            "read_outside_root": 2,
+            "sensitive_file": 1,
+            "unclassified": 1,
+        },
+        "contaminationReasonCounts": {"read_outside_root": 2, "sensitive_file": 1},
+        "contaminated": True,
+    }
+    assert scorer.summarize_audit("")["contaminated"] is False
+    assert scorer.summarize_audit(None)["totalLines"] == 0
+
+
+def test_read_ground_truth_file_reads_repo_local_reference_without_policy_check(tmp_path: Path) -> None:
+    path = tmp_path / "case-x.json"
+    path.write_text(json.dumps(GROUND_TRUTH), encoding="utf-8")
+    truth = scorer.read_ground_truth_file(path)
+    assert truth.module_match == frozenset({"mod-a"})
+    assert truth.acceptable_cause_codes == frozenset({"CAUSE_A"})
+    with pytest.raises(scorer.GroundTruthFormatError):
+        scorer.read_ground_truth_file(tmp_path / "missing.json")
 
 
 def test_determine_contaminated_reason_codes() -> None:

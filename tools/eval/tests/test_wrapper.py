@@ -23,6 +23,7 @@ if str(EVAL_DIR) not in sys.path:
 import manifest  # noqa: E402
 import run_eval  # noqa: E402
 import runner  # noqa: E402
+import scorer  # noqa: E402
 
 FAKE_KEY = "sk-test-fake-secret-123"
 FAKE_ANSWER_DIR = "Z:/fake-answer-dir-secret"
@@ -700,6 +701,180 @@ def test_publish_repo_trace_scans_secrets_size_and_hashes(tmp_path: Path) -> Non
     assert not oversized_destination.exists()
 
 
+def _sample_published_report() -> dict[str, Any]:
+    return {
+        "schemaVersion": 1,
+        "runId": "run-1",
+        "caseId": "case-test",
+        "config": "full",
+        "repeatIndex": 0,
+        "extractionStatus": "ok",
+        "terminationReason": "completed",
+        "exitCode": 0,
+        "turnCount": 4,
+        "latencyMsWall": 1234,
+        "usageTotals": {"input": 100, "output": 10, "cacheRead": 20, "cacheWrite": 5},
+        "auditSummary": {
+            "totalLines": 2,
+            "blockedCount": 0,
+            "reasonCodeCounts": {"allowed": 2},
+            "contaminationReasonCounts": {},
+            "contaminated": False,
+        },
+        "report": {
+            "schemaVersion": 1,
+            "caseId": "case-test",
+            "candidates": [
+                {
+                    "module": "mod-a",
+                    "causeCode": "CAUSE_A",
+                    "confidence": "confirmed",
+                    "evidenceRefs": [],
+                }
+            ],
+        },
+    }
+
+
+def test_publish_repo_report_scans_secrets_paths_and_is_idempotent(tmp_path: Path) -> None:
+    destination = tmp_path / "repo" / "artifacts" / "reports" / "exp-1" / "run-1.json"
+    report = _sample_published_report()
+    digest = manifest.publish_repo_report(destination, report, forbidden_values=(FAKE_KEY, "token-value"))
+    assert digest == manifest.sha256_file(destination)
+    assert json.loads(destination.read_text(encoding="utf-8")) == report
+    # Re-publishing identical content is accepted; different content is refused.
+    assert manifest.publish_repo_report(destination, report) == digest
+    changed = json.loads(json.dumps(report))
+    changed["turnCount"] = 5
+    with pytest.raises(manifest.TracePublishError):
+        manifest.publish_repo_report(destination, changed)
+
+    with_secret = json.loads(json.dumps(report))
+    with_secret["report"]["candidates"][0]["summary"] = f"leaked {FAKE_KEY}"
+    secret_destination = tmp_path / "public" / "secret.json"
+    with pytest.raises(manifest.SecretLeakError):
+        manifest.publish_repo_report(secret_destination, with_secret, forbidden_values=(FAKE_KEY,))
+    assert not secret_destination.exists()
+
+    with_local_path = json.loads(json.dumps(report))
+    with_local_path["report"]["candidates"][0]["summary"] = r"see C:\Users\someone\case\app.log"
+    with pytest.raises(manifest.LocalPathLeakError):
+        manifest.publish_repo_report(tmp_path / "public" / "local-path.json", with_local_path)
+
+    with_private_field = json.loads(json.dumps(report))
+    with_private_field["localRawTracePath"] = "x"
+    with pytest.raises(manifest.ManifestError):
+        manifest.publish_repo_report(tmp_path / "public" / "extra.json", with_private_field)
+
+
+def test_checkpoint_reuse_requires_published_report_file_and_hash(tmp_path: Path) -> None:
+    experiment_id = "exp-resume"
+    run_id = f"{experiment_id}-case-test-r0"
+    repo = tmp_path / "repo"
+    fixtures_root = _make_fixtures(tmp_path, "case-test")
+    source_trace = tmp_path / "raw.jsonl"
+    source_trace.write_text('{"seq":1}\n', encoding="utf-8")
+    trace_sha = manifest.publish_repo_trace(
+        source_trace,
+        repo / "artifacts" / "traces" / experiment_id / f"{run_id}.jsonl",
+    )
+    report = _sample_published_report()
+    report["runId"] = run_id
+    report_sha = manifest.publish_repo_report(
+        repo / "artifacts" / "reports" / experiment_id / f"{run_id}.json",
+        report,
+    )
+    hashes = manifest.compute_input_file_sha256(fixtures_root / "case-test")
+    run_entry = {
+        "runId": run_id,
+        "caseId": "case-test",
+        "repeatIndex": 0,
+        "config": "full",
+        "repoTracePath": manifest.repo_trace_relpath(experiment_id, run_id),
+        "traceSha256": trace_sha,
+        "inputFileSha256": hashes,
+        "contaminated": False,
+    }
+    result_row = scorer_row(run_id)
+    params = manifest.default_params(p7_enabled=True, max_turns=4, total_timeout_ms=10000)
+    checkpoint = {
+        "schemaVersion": 1,
+        "experimentId": experiment_id,
+        "config": "full",
+        "params": params,
+        "cases": ["case-test"],
+        "repeats": 1,
+        "runs": [
+            {
+                "runId": run_id,
+                "caseId": "case-test",
+                "repeatIndex": 0,
+                "createdAt": 123,
+                "runEntry": run_entry,
+                "resultRow": result_row,
+                "reportPath": manifest.repo_report_relpath(experiment_id, run_id),
+                "reportSha256": report_sha,
+            }
+        ],
+    }
+    checkpoint_path = run_eval.checkpoint_path(repo, experiment_id)
+    checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
+    checkpoint_path.write_text(json.dumps(checkpoint), encoding="utf-8")
+
+    loaded = run_eval._load_checkpoint(
+        repo_root=repo,
+        experiment_id=experiment_id,
+        config="full",
+        params=params,
+        cases=["case-test"],
+        repeats=1,
+    )
+    assert list(loaded.keys()) == [run_id]
+
+    report_path = repo / "artifacts" / "reports" / experiment_id / f"{run_id}.json"
+    report_path.unlink()
+    with pytest.raises(ValueError, match="published report missing"):
+        run_eval._load_checkpoint(
+            repo_root=repo,
+            experiment_id=experiment_id,
+            config="full",
+            params=params,
+            cases=["case-test"],
+            repeats=1,
+        )
+
+    tampered = dict(report)
+    tampered["turnCount"] = 99
+    manifest.publish_repo_report(report_path, tampered)
+    with pytest.raises(ValueError, match="published report hash mismatch"):
+        run_eval._load_checkpoint(
+            repo_root=repo,
+            experiment_id=experiment_id,
+            config="full",
+            params=params,
+            cases=["case-test"],
+            repeats=1,
+        )
+
+
+def scorer_row(run_id: str) -> dict[str, object]:
+    return dict(
+        scorer.build_result_row(
+            run_id=run_id,
+            case_id="case-test",
+            config="full",
+            repeat_index=0,
+            top1_hit=1,
+            top3_hit=1,
+            evidence_verified_rate=0.0,
+            input_tokens=125,
+            output_tokens=10,
+            latency_ms=1234,
+            contaminated=False,
+        )
+    )
+
+
 def _init_git_repo(repo: Path) -> None:
     repo.mkdir(parents=True, exist_ok=True)
     subprocess.run(["git", "init", "-q"], cwd=str(repo), check=True, capture_output=True)
@@ -818,14 +993,49 @@ def test_run_eval_end_to_end_with_fake_pi_and_service(
     assert row["contaminated"] is False
     assert FAKE_KEY not in results_file.read_text(encoding="utf-8")
 
-    local_index = json.loads((repo / ".trace" / "local-manifest-index.json").read_text(encoding="utf-8"))
     run_id = row["runId"]
+    report_file = repo / "artifacts" / "reports" / "exp-fake" / f"{run_id}.json"
+    assert report_file.is_file()
+    report_doc = json.loads(report_file.read_text(encoding="utf-8"))
+    manifest.validate_published_report(report_doc)
+    assert set(report_doc.keys()) == set(manifest.PUBLISHED_REPORT_KEYS)
+    assert report_doc["schemaVersion"] == 1
+    assert report_doc["runId"] == run_id
+    assert report_doc["caseId"] == "case-test"
+    assert report_doc["config"] == "full"
+    assert report_doc["repeatIndex"] == 0
+    assert report_doc["extractionStatus"] == "ok"
+    assert report_doc["terminationReason"] == "completed"
+    assert report_doc["exitCode"] == 0
+    assert report_doc["turnCount"] == 1
+    assert report_doc["latencyMsWall"] == row["latencyMs"]
+    assert report_doc["usageTotals"] == {"input": 100, "output": 10, "cacheRead": 20, "cacheWrite": 5}
+    assert (
+        report_doc["usageTotals"]["input"]
+        + report_doc["usageTotals"]["cacheRead"]
+        + report_doc["usageTotals"]["cacheWrite"]
+        == row["inputTokens"]
+    )
+    assert report_doc["usageTotals"]["output"] == row["outputTokens"]
+    assert report_doc["auditSummary"]["contaminated"] is False
+    assert report_doc["auditSummary"]["contaminated"] == row["contaminated"]
+    assert report_doc["report"]["caseId"] == "case-test"
+    assert report_doc["report"]["candidates"][0]["causeCode"] == "CAUSE_A"
+    report_text = report_file.read_text(encoding="utf-8")
+    assert FAKE_KEY not in report_text
+    assert str(ground_truth_dir) not in report_text
+
+    local_index = json.loads((repo / ".trace" / "local-manifest-index.json").read_text(encoding="utf-8"))
     assert run_id in local_index
     assert set(manifest.LOCAL_INDEX_REQUIRED_KEYS).issubset(local_index[run_id].keys())
     assert Path(local_index[run_id]["localRawTracePath"]).is_file()
-    checkpoint_text = (repo / ".trace" / f"batch-state-exp-fake.json").read_text(encoding="utf-8")
+    checkpoint_text = (repo / ".trace" / "batch-state-exp-fake.json").read_text(encoding="utf-8")
     assert FAKE_KEY not in checkpoint_text
     assert "caseToken" not in checkpoint_text
+    checkpoint = json.loads(checkpoint_text)
+    checkpoint_record = checkpoint["runs"][0]
+    assert checkpoint_record["reportPath"] == manifest.repo_report_relpath("exp-fake", run_id)
+    assert checkpoint_record["reportSha256"] == manifest.sha256_file(report_file)
 
     with pytest.raises(FileExistsError):
         run_eval.run_experiment(

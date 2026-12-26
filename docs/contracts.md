@@ -159,6 +159,22 @@ Three-layer check for one `EvidenceRef`:
 
 `rewrite_report` is idempotent: applying it to an already rewritten report produces the same report and `VerificationContext`. The extension therefore rewrites every repeated delivery of identical report text instead of skipping based on text hashes; repeated delivery cannot resurrect a model-supplied `verifiedExcerpt`.
 
+### 2.4 Public causeCode taxonomy (v2 evaluation protocol)
+
+The task-layer system prompt (`buildTaskSection` in the extension) appends one fixed, cross-case
+public `causeCode` taxonomy: exactly 16 generic incident categories, each rendered as
+`- CODE: definition` under the heading
+`Allowed causeCode taxonomy (choose exactly one code string from this list; do not invent slugs or codes not listed here):`.
+The task layer injects this block regardless of `P7_ENABLED`; it contains no mapping from any case
+id or module to a specific code. The model must copy one listed code verbatim into each candidate's
+`"causeCode"` field.
+
+The same 16 codes in the same order are mirrored in `tools/eval/cause_taxonomy.py` (`CAUSE_CODES`)
+and locked by a parity test (`tools/eval/tests/test_scorer.py`). Private reference answers still
+declare each case's pre-registered `acceptableCauseCodes` subset from this public list, fixed before
+the batch runs. v1 results were scored against open-vocabulary aliases; v2 results use the public
+taxonomy. Contract scoring (`top1Hit`/`top3Hit`) is otherwise unchanged.
+
 `POST /report/verify` (read-only; same auth/validation as sections 3.1 and 3.3):
 
 - Request body: `{ "caseToken": string, "runId": string, "report": Report }`; `extra="forbid"`.
@@ -566,10 +582,45 @@ P4 wrapper defaults: `maxTurns=24` (`turn_end` count) and `totalTimeoutMs=300000
 
 `tools/eval/summarize_results.py` reads `results.jsonl` and reproduces the summary table and macro averages. T1/T2 live in the tracecrate repository; this repo only defines their required trace/export format and the fields above.
 
+### 8.3 Published per-run report (`artifacts/reports/<experimentId>/<runId>.json`)
+
+Every completed run also publishes one self-contained JSON file at
+`artifacts/reports/<experimentId>/<runId>.json` so third parties can recompute scores from public
+artifacts alone. Publishing this file does **not** add keys to the public manifest or
+`results.jsonl`; the checkpoint records `reportPath` and `reportSha256` for resume integrity.
+
+| Field | Type | Nullable | Rule |
+|---|---|---|---|
+| `schemaVersion` | integer | no | `1` |
+| `runId` | string | no | Trace primary key; matches manifest run entry |
+| `caseId` | string | no | Attribute label |
+| `config` | string | no | Experiment config label |
+| `repeatIndex` | integer | no | `>= 0` |
+| `extractionStatus` | string enum | no | `ok` \| `none` \| `multiple_blocks` \| `invalid_json` \| `not_report` |
+| `terminationReason` | string | no | Wrapper termination reason (`completed`, `max_turns`, `total_timeout`, ...) |
+| `exitCode` | integer | yes | Pi process exit code, or `null` if not started |
+| `turnCount` | integer | no | Observed `turn_end` count |
+| `latencyMsWall` | integer | no | Wrapper wall time start to exit |
+| `usageTotals` | object | no | `{ input, cacheRead, cacheWrite, output }` non-negative integers; `input + cacheRead + cacheWrite` equals `results.jsonl` `inputTokens` and `output` equals `outputTokens` |
+| `auditSummary` | object | no | `{ totalLines, blockedCount, reasonCodeCounts, contaminationReasonCounts, contaminated }`; counts derive from the run's P1 audit JSONL, `contaminated` equals the results/manifest flag |
+| `report` | object | yes | Final report extracted from pi stdout (after P2 rewriting); `null` when `extractionStatus != "ok"` |
+
+- Before writing, the serialized report is scanned like a trace: it must not contain the API key, the
+  run's `caseToken`, private answer directory path strings, `localRawTracePath`, or any local
+  absolute path inside string fields. Publishing fails closed.
+- `artifacts/eval-reference/ground-truth/` (v2) and `artifacts/eval-reference/ground-truth-v1/` (v1)
+  hold frozen reference answers copied verbatim into the repository **after** their batch manifest
+  was written and frozen; runtime evaluation still reads answers only from the external private
+  directory. `tools/eval/recompute_published.py <experimentId> --reference-dir <dir>` re-verifies
+  trace hashes, contamination flags, token totals, and recomputes `top1Hit`/`top3Hit`/
+  `evidenceVerifiedRate` from the published report artifact + original fixtures + reference answer,
+  failing non-zero on any mismatch.
+
 ## 9. Versioning and contract tests
 
 - `schemaVersion` starts at `1` in this document and in all emitted artifacts.
 - Changing any field, enum, error mapping, flag name/default, path rule, manifest/results key, or event schema requires: update this file, bump `schemaVersion`, and update contract tests in the same change.
 - Post-audit documentation sync note (P8 error codes `4010`/`4011`/`4012`): these codes were already asserted by P8 tests and shipped in P8 HTTP error bodies (they never appear inside versioned `schemaVersion: 1` artifacts — runtime config, report, trace, manifest, or `results.jsonl`). To keep committed immutable P4 evaluation manifests/results valid and avoid forcing a global `schemaVersion` bump to `2`, P8's HTTP error mapping is documented in §3.3/§7.2 and locked by a contract test (`test_p8_error_codes_documented_in_contracts`) in the same change instead of a global schema bump. Also aligned cross-language config rules in §1: `diagnostic.circuit.openMs` must be `> 0` and both extension and Python service reject `P1_ENABLED=false` on sandbox branch B.
 - Second audit-fix round note (semantic corrections and implementation defect fixes): this change corrects path component resolution, grep sensitive sub-file handling, P2 repeated rewrite idempotence, P3b breaker/retry/error-kind semantics, P7 structured element-boundary truncation and full-hash evidence index, and P8 atomic task transitions. It adds, removes, or renames no field, enum value, flag, manifest/results key, report key, or event field in `schemaVersion: 1` artifacts, so `schemaVersion` stays `1`; §2.3, §3.5, §3.6, §4.1, and §5.2 wording was updated in place and the contract/regression tests were extended in the same change.
+- v2 evaluation protocol note (public taxonomy and published reports): §2.4 adds the public 16-code causeCode taxonomy block injected into the task-layer prompt (no existing report field changes), and §8.3 adds a new additive public artifact `artifacts/reports/<experimentId>/<runId>.json` plus frozen reference answer publication and `recompute_published.py`. The manifest 9/12/8 key sets and `results.jsonl` 11-key rows are unchanged, so existing immutable v1 manifests/results/traces remain valid and `schemaVersion` stays `1`; contract tests in `tools/eval/tests/` lock the taxonomy parity and report artifact schema.
 - Contract tests must assert: EvidenceRef hash/locator rules; two-layer request rejection (`root` → 400+4001; wrong caseToken → 401+4003; same key different body → 409+4009); event field types/enums and terminal mapping; manifest has no `localRawTracePath`; results key set; flag defaults; P8 transition guards.

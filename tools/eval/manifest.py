@@ -23,6 +23,34 @@ REQUIRED_CASE_FILES = ("app.log", "metrics.jsonl", "changes.jsonl")
 MAX_REPO_TRACE_BYTES = 2 * 1024 * 1024
 MAX_TOTAL_TRACE_BYTES = 50 * 1024 * 1024
 REPO_TRACE_RE = re.compile(r"^artifacts/traces/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+\.jsonl$")
+REPO_REPORT_RE = re.compile(r"^artifacts/reports/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+\.json$")
+PUBLISHED_REPORT_KEYS = (
+    "schemaVersion",
+    "runId",
+    "caseId",
+    "config",
+    "repeatIndex",
+    "extractionStatus",
+    "terminationReason",
+    "exitCode",
+    "turnCount",
+    "latencyMsWall",
+    "usageTotals",
+    "auditSummary",
+    "report",
+)
+USAGE_TOTAL_KEYS = ("input", "output", "cacheRead", "cacheWrite")
+AUDIT_SUMMARY_KEYS = (
+    "totalLines",
+    "blockedCount",
+    "reasonCodeCounts",
+    "contaminationReasonCounts",
+    "contaminated",
+)
+EXTRACTION_STATUSES = frozenset({"ok", "none", "multiple_blocks", "invalid_json", "not_report"})
+LOCAL_ABS_PATH_RE = re.compile(
+    r"(?:^|[^A-Za-z0-9])[A-Za-z]:[\\/]|\\\\[A-Za-z0-9._-]+\\|(?<![\w.])/(?:Users|home|tmp|var/folders)/"
+)
 
 MANIFEST_KEYS = (
     "schemaVersion",
@@ -79,6 +107,10 @@ class SecretLeakError(ManifestError):
 
 class TracePublishError(ValueError):
     """Raised when a trace cannot be copied into the public artifact tree."""
+
+
+class LocalPathLeakError(ManifestError):
+    """Raised when a public report artifact contains a local absolute path."""
 
 
 def default_repo_root() -> Path:
@@ -209,6 +241,129 @@ def validate_params(params: object) -> Mapping[str, Any]:
 def repo_trace_relpath(experiment_id: str, run_id: str) -> str:
     validate_experiment_id(experiment_id)
     return f"artifacts/traces/{experiment_id}/{run_id}.jsonl"
+
+
+def repo_report_relpath(experiment_id: str, run_id: str) -> str:
+    validate_experiment_id(experiment_id)
+    if not isinstance(run_id, str) or not RUN_ID_RE.match(run_id) or run_id in (".", ".."):
+        raise ManifestError("runId must match [A-Za-z0-9._-]+")
+    return f"artifacts/reports/{experiment_id}/{run_id}.json"
+
+
+def validate_published_report(value: object) -> Mapping[str, Any]:
+    """Validate the published per-run report artifact (artifacts/reports/<exp>/<runId>.json)."""
+    checked = _require_exact_keys(value, PUBLISHED_REPORT_KEYS, "published report")
+    if not _is_int(checked["schemaVersion"]) or checked["schemaVersion"] != SCHEMA_VERSION:
+        raise ManifestError("published report schemaVersion must be 1")
+    run_id = checked["runId"]
+    if not isinstance(run_id, str) or not RUN_ID_RE.match(run_id) or run_id in (".", ".."):
+        raise ManifestError("published report runId must match [A-Za-z0-9._-]+")
+    if not isinstance(checked["caseId"], str) or not checked["caseId"]:
+        raise ManifestError("published report caseId must be a non-empty string")
+    if not isinstance(checked["config"], str) or not checked["config"]:
+        raise ManifestError("published report config must be a non-empty string")
+    if not _is_int(checked["repeatIndex"]) or int(checked["repeatIndex"]) < 0:
+        raise ManifestError("published report repeatIndex must be a non-negative integer")
+    status = checked["extractionStatus"]
+    if not isinstance(status, str) or status not in EXTRACTION_STATUSES:
+        raise ManifestError("published report extractionStatus is invalid")
+    if not isinstance(checked["terminationReason"], str) or not checked["terminationReason"]:
+        raise ManifestError("published report terminationReason must be a non-empty string")
+    exit_code = checked["exitCode"]
+    if exit_code is not None and (not _is_int(exit_code)):
+        raise ManifestError("published report exitCode must be an integer or null")
+    for key in ("turnCount", "latencyMsWall"):
+        if not _is_int(checked[key]) or int(checked[key]) < 0:
+            raise ManifestError(f"published report {key} must be a non-negative integer")
+    usage = _require_exact_keys(checked["usageTotals"], USAGE_TOTAL_KEYS, "published report usageTotals")
+    for key in USAGE_TOTAL_KEYS:
+        if not _is_int(usage[key]) or int(usage[key]) < 0:
+            raise ManifestError(f"published report usageTotals.{key} must be a non-negative integer")
+    audit = _require_exact_keys(checked["auditSummary"], AUDIT_SUMMARY_KEYS, "published report auditSummary")
+    for key in ("totalLines", "blockedCount"):
+        if not _is_int(audit[key]) or int(audit[key]) < 0:
+            raise ManifestError(f"published report auditSummary.{key} must be a non-negative integer")
+    for map_key in ("reasonCodeCounts", "contaminationReasonCounts"):
+        counts = audit[map_key]
+        if not isinstance(counts, Mapping):
+            raise ManifestError(f"published report auditSummary.{map_key} must be an object")
+        for code, count in counts.items():
+            if not isinstance(code, str) or not code or not _is_int(count) or int(count) < 0:
+                raise ManifestError(
+                    f"published report auditSummary.{map_key} must map strings to non-negative integers"
+                )
+    if not isinstance(audit["contaminated"], bool):
+        raise ManifestError("published report auditSummary.contaminated must be a boolean")
+    contamination_counts = audit["contaminationReasonCounts"]
+    if audit["contaminated"] is not bool(contamination_counts):
+        raise ManifestError("published report auditSummary.contaminated disagrees with contaminationReasonCounts")
+    report = checked["report"]
+    if status == "ok":
+        if not isinstance(report, Mapping):
+            raise ManifestError("published report report must be an object when extractionStatus is ok")
+    elif report is not None:
+        raise ManifestError("published report report must be null when extractionStatus is not ok")
+    return checked
+
+
+def _iter_json_strings(value: object) -> Iterable[str]:
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, Mapping):
+        for item in value.values():
+            yield from _iter_json_strings(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _iter_json_strings(item)
+
+
+def publish_repo_report(
+    destination_path: Path | str,
+    report: Mapping[str, Any],
+    *,
+    forbidden_values: Iterable[str] = (),
+) -> str:
+    """Secret/local-path-scan and write one published per-run report JSON; returns its SHA-256.
+
+    Refuses forbidden values (API key, caseToken, private answer path strings) and local absolute
+    paths in any string field. Existing identical content is accepted; different content is refused.
+    """
+    validated = validate_published_report(report)
+    serialized = json.dumps(validated, ensure_ascii=False, indent=2) + "\n"
+    for literal in FORBIDDEN_PUBLIC_STRINGS:
+        if literal in serialized:
+            raise ManifestError(f"public report must not contain {literal!r}")
+    forbidden_list = [secret for secret in forbidden_values if isinstance(secret, str) and secret]
+    for text in _iter_json_strings(validated):
+        for secret in forbidden_list:
+            if secret in text:
+                raise SecretLeakError("public report contains a forbidden secret value")
+        if LOCAL_ABS_PATH_RE.search(text):
+            raise LocalPathLeakError("public report contains a local absolute path")
+    data = serialized.encode("utf-8")
+    digest = sha256_bytes(data)
+    destination = Path(destination_path)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    if destination.exists():
+        if destination.read_bytes() == data:
+            return digest
+        raise TracePublishError("destination report already exists with different content")
+    temp_name: str | None = None
+    try:
+        fd, temp_name = tempfile.mkstemp(dir=str(destination.parent), prefix=".report-", suffix=".tmp")
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp_name, destination)
+        temp_name = None
+    finally:
+        if temp_name is not None:
+            try:
+                os.unlink(temp_name)
+            except OSError:
+                pass
+    return sha256_file(destination)
 
 
 def validate_run_entry(entry: object, experiment_id: str | None = None) -> Mapping[str, Any]:

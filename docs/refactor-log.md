@@ -1064,3 +1064,77 @@ if (outcome.submitted === true) runtime.lastSubmittedReport = report;
 - **根因**：SQLite WAL 模式下的 `SQLITE_READONLY_SNAPSHOT`——`_connect()` 原先每次新建连接都执行 `PRAGMA journal_mode=WAL`（且返回的 cursor 未关闭），这会提前建立 WAL 读快照/游标；当另一实例并发提交并触发 checkpoint/清理 WAL 后，本连接再执行 `BEGIN IMMEDIATE` 试图升级旧快照，SQLite 直接报 `attempt to write a readonly database`（此类错误不走普通 `SQLITE_BUSY` 等待重试）。
 - **修法（`tools/diag_service/app/db.py`）**：`PRAGMA journal_mode=WAL` 移到 `_PARSE_SCHEMA` / `_TASK_SCHEMA` 初始化脚本里只在建表初始化执行一次；`_connect()` 只执行连接级 `busy_timeout` 与 `synchronous` 且立即关闭 cursor；`immediate_transaction()` 对 `BEGIN IMMEDIATE` 阶段的 `readonly`/`locked`/`busy` 类 `OperationalError` 增加最多 6 次、递增间隔（20ms 起步）的**新连接重试**，业务体异常仍原样 ROLLBACK 抛出。
 - **验证**：连续 **20 轮** `pytest test_tasks.py -k concurrent` 压测 **0 失败**（修复前同压测大面积复现）；全量 Python pytest `131 passed`、TS vitest `171 passed`、tsc 0、根 `npm run check` exit `0`。v1 公开评测产物仍 0 改动。
+
+---
+
+## P4 v2 协议修订：公开通用 causeCode 词表与可离线复算的公开报告产物（第一阶段）
+
+### 1. 改了什么
+
+- 新增 `tools/incident-agent/src/context/cause-taxonomy.ts`：导出 16 个跨案例通用故障类别 `CAUSE_TAXONOMY`（`{ code, definition }`）与 `renderCauseTaxonomyPrompt()`（固定标题 + `- CODE: definition` 每行一条，不含任何案例/模块映射）。
+- `tools/incident-agent/src/context/evidence-registry.ts`：`buildTaskSection(caseId)` 增加 `"causeCode"` 必须原样取自公开词表的规则行，并在任务层末尾追加 `renderCauseTaxonomyPrompt()`；`P7_ENABLED` 两种取值下都保留注入（原 systemPrompt 拼接逻辑不变）。
+- `tools/eval/cause_taxonomy.py`：纯常量模块导出同序 `CAUSE_CODES: list[str]`；`tools/eval/tests/test_scorer.py` 用正则从 TS 源码解析 `code: "([A-Z_]+)"` 断言两边内容与顺序完全一致。
+- `tools/eval/runner.py`：`PROMPT_TEMPLATE` 末尾追加通用句 `For causeCode, choose exactly one code from the allowed cause taxonomy provided in your task instructions.`；`full` 与 `p7_off` 共用同一模板，既有禁词检查继续通过。
+- `tools/eval/scorer.py`：新增 `compute_usage_totals()`（分项 `input/cacheRead/cacheWrite/output`，`compute_token_usage` 由分项求和以保证与 `results.jsonl` `inputTokens` 恒等）、`summarize_audit()`、`read_ground_truth_file()`（纯读校验；`load_ground_truth` 保留仓库外安全校验并委托给它）。
+- `tools/eval/manifest.py` / `tools/eval/run_eval.py`：每次 run 发布 `artifacts/reports/<experimentId>/<runId>.json`（固定 13 键 `PUBLISHED_REPORT_KEYS`，含 `usageTotals`、`auditSummary`、终止元数据与 P2 改写后的提取报告）；落盘前遍历解析后的字符串字段扫描 API key、`caseToken`、私有答案目录路径、`localRawTracePath` 与本地绝对路径；checkpoint 记录 `reportPath`/`reportSha256`，断点复用与 manifest 写盘前强制校验报告存在且哈希一致。公开 manifest 9/12/8 键与 `results.jsonl` 11 键不变。
+- 新增 `tools/eval/recompute_published.py`：只用公开 manifest/results/traces/reports + 原始 fixtures + 冻结参考 JSON，校验 trace sha、contaminated、usage，从 `report.json.report` 重算 top1/top3/evidenceVerifiedRate 并逐行比对（float 1e-9），不满足非零退出；另输出非契约 `top1ModuleMatch`。
+- 契约/文档/测试：`docs/contracts.md` 新增 §2.4、§8.3 与 §9 note（`schemaVersion` 保持 `1`）；`tools/eval/README.md` 记录 v2 协议方法与复核命令；`context-evidence-registry.test.ts` 补词表断言；`test_scorer.py`/`test_wrapper.py` 扩充并新增 `test_recompute_published.py`。
+
+关键片段：
+
+```ts
+// cause-taxonomy.ts
+export const CAUSE_TAXONOMY: readonly CauseTaxonomyEntry[] = [
+	{ code: "DB_POOL_EXHAUSTED", definition: "database connection pool capacity exhausted or timeouts acquiring a DB connection" },
+	// ... 共 16 项
+];
+export function renderCauseTaxonomyPrompt(): string {
+	const lines = [TAXONOMY_PROMPT_HEADER];
+	for (const entry of CAUSE_TAXONOMY) lines.push(`- ${entry.code}: ${entry.definition}`);
+	return lines.join("\n");
+}
+// evidence-registry.ts buildTaskSection 末尾
+'- "causeCode" must be exactly one code string copied verbatim from the allowed causeCode taxonomy below (no invented slugs and no case changes).',
+renderCauseTaxonomyPrompt(),
+```
+
+```python
+# manifest.py publish_repo_report：在解析后的字符串字段检查，避免 JSON 反斜杠转义漏检
+for text in _iter_json_strings(validated):
+    for secret in forbidden_list:
+        if secret in text:
+            raise SecretLeakError("public report contains a forbidden secret value")
+    if LOCAL_ABS_PATH_RE.search(text):
+        raise LocalPathLeakError("public report contains a local absolute path")
+```
+
+### 2. 为什么
+
+- **问题**：v1 的 `top1Hit` 偏低主要来自私有答案词表未公开（模型写出 `DB_POOL_EXHAUSTED_FROM_CONFIG_CHANGE` 等自由 slug，不在预注册别名内），属于“猜字符串格式”；同时公开产物只有 trace 与 `results.jsonl`，外部无法仅凭仓库内容重算报告与证据指标（原始 stdout 在本地归档）。
+- **方案**：向任务层 system prompt 注入 16 个跨案例通用类别词表（只有定义、不含任何案例映射，公开不泄题），强制原样选码，并由 TS/Python parity 测试锁死不漂移；每个 run 额外发布独立报告 JSON（含改写后报告、usage 分项、审计汇总），密钥/路径扫描后原子写入，checkpoint 与写盘前校验哈希；参考 JSON 仅在对应批次冻结后原样公开，运行期仍只读仓库外私有目录。
+- **替代方案与代价**：只公开 v1 别名表会直接泄露案例对应答案且仍是开放词表，不可取；把报告哈希写进 manifest 会改动 manifest 键集合、破坏已提交 v1 产物与 `schemaVersion=1` 契约，因此改存本地 checkpoint 并让复核脚本按确定性路径读取；复核脚本若调用 `load_ground_truth` 会触发“答案必须在仓库外”保护，拆出 `read_ground_truth_file` 保持原有保护测试全部有效。
+
+### 3. 过程中遇到的问题
+
+- 核查 v1 本地归档 stdout 确认：`report_extract` 从最后一条 assistant `message_end` 提取到的文本已被 P2 就地改写（`p7_off` 样本带 `verifiedExcerpt`，`full` 样本无伪造值），因此公开报告直接存提取结果即可与既有 `results.jsonl` 指标离线对齐。
+- v1 私有答案的 `acceptableCauseCodes` 位于顶层而非 `grading`（scorer 先读 `grading` 再回退顶层）；生成 v2 时同时把顶层列表替换为公开词表子集，防止旧别名残留。
+- 报告本地路径扫描若只在序列化文本上查找，`E:\...` 会被 JSON 转义为 `E:\\...` 而漏检；改为遍历解析后的字符串字段检查并叠加 Windows 盘符/UNC/`/Users|/home|/tmp|/var/folders` 正则。
+- 新增 end-to-end 测试初稿漏定义局部变量 `run_id`，运行前自查修正；随后测试全部通过。
+
+### 4. 验证结果（全部实跑）
+
+- TS vitest（`node node_modules/vitest/dist/cli.js --run --config tools/incident-agent/vitest.config.ts`）：`16 files / 172 tests passed`（原 171 + 新增词表测试 1）。
+- TS 类型检查（`node node_modules/typescript/bin/tsc --noEmit -p tools/incident-agent/tsconfig.json`）：exit `0`。
+- Python pytest（`PYTHONDONTWRITEBYTECODE=1 .venv/Scripts/python.exe -m pytest -p no:cacheprovider tools/diag_service/tests tools/eval/tests -q`）：`139 passed`（原 131 + 新增 8：词表 parity 1、usageTotals 断言并入既有 token 测试、summarize_audit 1、read_ground_truth_file 1、报告发布扫描 1、checkpoint 报告校验 1、recompute_published 3）。
+- 根仓库 `npm run check`：exit `0`。
+- `git status --short` 确认已提交的 v1 manifest/results/traces 0 改动；v2 私有答案开跑前 sha256 已写入 gitignored `artifacts/raw/p4-v2/pre-run-sha256.json`。
+
+### 5. 遗留与下一步
+
+- 本 commit 冻结代码后运行 v2 正式批次（`p4-golden-v2-full` / `p4-golden-v2-p7-off`，3 case × 5 repeats），结果与真实数字留待下一阶段提交；v1 报告快照计划从本地归档 stdout 事后提取并与已提交 v1 `results.jsonl` 复核一致后公开。
+- 冻结参考 JSON 的公开副本（`artifacts/eval-reference/ground-truth` 与 `ground-truth-v1`）在批次全部冻结写盘后复制；本阶段尚未复制。
+- 既有延期项（P1-off 基线、P5、P6、P8 TTY CLI、P7 知识层）不变。
+
+### 6. 后续修正
+
+（暂无）

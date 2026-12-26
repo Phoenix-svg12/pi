@@ -263,20 +263,13 @@ def _resolved_ground_truth_dir(ground_truth_dir: Path | str, repo_root: Path | s
     return gt
 
 
-def load_ground_truth(
-    ground_truth_dir: Path | str,
-    case_id: str,
-    *,
-    repo_root: Path | str = REPO_ROOT,
-) -> GroundTruth:
-    """Load private grading fields only at scoring time; rejects directories inside the repo."""
-    _validate_case_id(case_id)
-    root = _resolved_ground_truth_dir(ground_truth_dir, repo_root)
-    path = root / f"{case_id}.json"
+def read_ground_truth_file(path: Path | str) -> GroundTruth:
+    """Read and validate one ground-truth JSON file without any repository-location policy."""
+    target = Path(path)
     try:
-        raw = path.read_text(encoding="utf-8")
+        raw = target.read_text(encoding="utf-8")
     except OSError as exc:
-        raise GroundTruthFormatError(f"missing private ground truth for {case_id}") from exc
+        raise GroundTruthFormatError(f"missing private ground truth for {target.stem}") from exc
     try:
         payload = json.loads(raw)
     except json.JSONDecodeError as exc:
@@ -302,6 +295,18 @@ def load_ground_truth(
         module_match=frozenset(module_match),
         acceptable_cause_codes=frozenset(acceptable),
     )
+
+
+def load_ground_truth(
+    ground_truth_dir: Path | str,
+    case_id: str,
+    *,
+    repo_root: Path | str = REPO_ROOT,
+) -> GroundTruth:
+    """Load private grading fields only at scoring time; rejects directories inside the repo."""
+    _validate_case_id(case_id)
+    root = _resolved_ground_truth_dir(ground_truth_dir, repo_root)
+    return read_ground_truth_file(root / f"{case_id}.json")
 
 
 def _candidate_matches(candidate: object, truth: GroundTruth) -> bool:
@@ -353,8 +358,8 @@ def _usage_number(value: object) -> float:
     return float(value)
 
 
-def compute_token_usage(stdout_jsonl: str | Iterable[str]) -> tuple[int, int]:
-    """Sum assistant usage input+cacheRead+cacheWrite and output across message_end events.
+def compute_usage_totals(stdout_jsonl: str | Iterable[str]) -> dict[str, int]:
+    """Sum assistant usage components across message_end events into exact int totals.
 
     Duplicate assistant events with the same message timestamp/id are counted once; events without
     a timestamp fall back to their line index so each line counts separately.
@@ -364,8 +369,7 @@ def compute_token_usage(stdout_jsonl: str | Iterable[str]) -> tuple[int, int]:
     else:
         lines = list(stdout_jsonl)
     seen: set[object] = set()
-    input_total = 0.0
-    output_total = 0.0
+    totals = {"input": 0.0, "cacheRead": 0.0, "cacheWrite": 0.0, "output": 0.0}
     for index, raw_line in enumerate(lines):
         line = raw_line.strip()
         if not line:
@@ -391,13 +395,22 @@ def compute_token_usage(stdout_jsonl: str | Iterable[str]) -> tuple[int, int]:
         if key in seen:
             continue
         seen.add(key)
-        input_total += (
-            _usage_number(usage.get("input"))
-            + _usage_number(usage.get("cacheRead"))
-            + _usage_number(usage.get("cacheWrite"))
-        )
-        output_total += _usage_number(usage.get("output"))
-    return int(round(input_total)), int(round(output_total))
+        totals["input"] += _usage_number(usage.get("input"))
+        totals["cacheRead"] += _usage_number(usage.get("cacheRead"))
+        totals["cacheWrite"] += _usage_number(usage.get("cacheWrite"))
+        totals["output"] += _usage_number(usage.get("output"))
+    return {
+        "input": int(round(totals["input"])),
+        "output": int(round(totals["output"])),
+        "cacheRead": int(round(totals["cacheRead"])),
+        "cacheWrite": int(round(totals["cacheWrite"])),
+    }
+
+
+def compute_token_usage(stdout_jsonl: str | Iterable[str]) -> tuple[int, int]:
+    """Sum assistant usage input+cacheRead+cacheWrite and output across message_end events."""
+    totals = compute_usage_totals(stdout_jsonl)
+    return totals["input"] + totals["cacheRead"] + totals["cacheWrite"], totals["output"]
 
 
 def determine_contaminated(audit_jsonl: str | Iterable[str] | None) -> bool:
@@ -416,6 +429,43 @@ def determine_contaminated(audit_jsonl: str | Iterable[str] | None) -> bool:
         if isinstance(record, dict) and record.get("reasonCode") in CONTAMINATION_REASON_CODES:
             return True
     return False
+
+
+def summarize_audit(audit_jsonl: str | Iterable[str] | None) -> dict[str, object]:
+    """Count audit records, blocked calls, reason codes, and contamination reason codes."""
+    reason_counts: dict[str, int] = {}
+    contamination_counts: dict[str, int] = {}
+    total_lines = 0
+    blocked_count = 0
+    if audit_jsonl is not None:
+        lines = audit_jsonl.splitlines() if isinstance(audit_jsonl, str) else list(audit_jsonl)
+        for raw_line in lines:
+            line = raw_line.strip()
+            if not line:
+                continue
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(record, dict):
+                continue
+            total_lines += 1
+            if record.get("blocked") is True:
+                blocked_count += 1
+            reason_code = record.get("reasonCode")
+            if isinstance(reason_code, str) and reason_code:
+                reason_counts[reason_code] = reason_counts.get(reason_code, 0) + 1
+                if reason_code in CONTAMINATION_REASON_CODES:
+                    contamination_counts[reason_code] = contamination_counts.get(reason_code, 0) + 1
+    return {
+        "totalLines": total_lines,
+        "blockedCount": blocked_count,
+        "reasonCodeCounts": {key: reason_counts[key] for key in sorted(reason_counts)},
+        "contaminationReasonCounts": {
+            key: contamination_counts[key] for key in sorted(contamination_counts)
+        },
+        "contaminated": bool(contamination_counts),
+    }
 
 
 def validate_result_row(row: object) -> Mapping[str, Any]:

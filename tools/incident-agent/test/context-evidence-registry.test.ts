@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { CAUSE_TAXONOMY, renderCauseTaxonomyPrompt } from "../src/context/cause-taxonomy.ts";
 import {
 	buildTaskSection,
 	createEvidenceRegistry,
@@ -534,6 +535,11 @@ describe("task layer before_agent_start", () => {
 			expect(prompt).toContain(TASK_SECTION_HEADING);
 			expect(prompt).toContain('"caseId":"case-test"');
 			expect(prompt).toContain("```json");
+			expect(prompt).toContain("Allowed causeCode taxonomy (choose exactly one code string from this list; do not invent slugs or codes not listed here):");
+			expect(prompt.endsWith(renderCauseTaxonomyPrompt())).toBe(true);
+			for (const entry of CAUSE_TAXONOMY) {
+				expect(prompt, entry.code).toContain(`- ${entry.code}: ${entry.definition}`);
+			}
 			for (const needle of [
 				"schemaVersion",
 				"candidates",
@@ -558,6 +564,34 @@ describe("task layer before_agent_start", () => {
 				ext.ctx,
 			);
 			expect(second).toBeUndefined();
+		}
+	});
+
+	it("renders the public 16-code causeCode taxonomy without case-specific mappings", () => {
+		expect(CAUSE_TAXONOMY).toHaveLength(16);
+		const codes = CAUSE_TAXONOMY.map((entry) => entry.code);
+		expect(new Set(codes).size).toBe(16);
+		const taxonomy = renderCauseTaxonomyPrompt();
+		expect(
+			taxonomy.startsWith(
+				"Allowed causeCode taxonomy (choose exactly one code string from this list; do not invent slugs or codes not listed here):",
+			),
+		).toBe(true);
+		for (const entry of CAUSE_TAXONOMY) {
+			expect(taxonomy).toContain(`- ${entry.code}: ${entry.definition}`);
+		}
+		for (const forbidden of ["case-01", "case-02", "case-big", "payment-svc", "inventory-svc", "gateway-svc"]) {
+			expect(taxonomy).not.toContain(forbidden);
+		}
+		const section = buildTaskSection("case-01");
+		expect(section.endsWith(taxonomy)).toBe(true);
+		expect(section).toContain('"causeCode"');
+		expect(section).toContain("copied verbatim");
+		for (const forbidden of ["payment-svc", "inventory-svc", "gateway-svc"]) {
+			expect(section).not.toContain(forbidden);
+		}
+		for (const code of codes) {
+			expect(section).toContain(code);
 		}
 	});
 });

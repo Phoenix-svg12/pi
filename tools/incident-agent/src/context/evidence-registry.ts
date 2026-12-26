@@ -2,6 +2,7 @@
 
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { EvidenceRef } from "../types.ts";
+import { renderCauseTaxonomyPrompt } from "./cause-taxonomy.ts";
 
 export const EVIDENCE_INDEX_CUSTOM_TYPE = "incident-evidence-index";
 export const MAX_INDEX_REFS = 25;
@@ -280,8 +281,10 @@ export function buildTaskSection(caseId: string): string {
 		"- Search before reading: use log_search to locate keywords, then read or log_parse to inspect exact lines.",
 		"- Obey the P1 tool safety policy; L4 calls and non-interactive L3 writes are blocked. Never attempt to bypass policy or read outside the case directory.",
 		"- EvidenceRef format: kind (log | metric | change), source (relative logical path such as app.log with forward slashes), locator (line is 1-based; metric adds metric/labels/ts; change adds commit), snippetHash (lowercase hex SHA-256 of the normalized source line), excerpt (short summary). Never fabricate verifiedExcerpt.",
+		'- "causeCode" must be exactly one code string copied verbatim from the allowed causeCode taxonomy below (no invented slugs and no case changes).',
 		"- The injected evidence index lists each ref with its complete locator and 64-char snippetHash so it can be copied verbatim into evidenceRefs. If it marks a pointer 需重新取证, collect that evidence again before relying on it.",
 		`- Final reply contract: reply with exactly one fenced \`\`\`json code block and no other prose. The JSON is {"schemaVersion":1,"caseId":"${caseId}","candidates":[...]}. candidates has 1..5 items in ranked order; each item has module, causeCode, confidence ("confirmed" or "speculative"), optional summary, and evidenceRefs (array of EvidenceRef).`,
 		"- Do not write files and do not call confirm; the final JSON message is the only report delivery.",
+		renderCauseTaxonomyPrompt(),
 	].join("\n");
 }

@@ -10,8 +10,10 @@ recomputing summary tables. Contracts are defined in `docs/contracts.md` (§2.1,
 | `run_eval.py` | Batch driver: per-run isolation, service lifecycle, pi invocation, limit control, trace/results/manifest emission, checkpointing |
 | `runner.py` | One-run wrapper: case copy, runtime config, diagnostic service start/health/stop, streaming pi stdout/stderr, `maxTurns`/`totalTimeoutMs` enforcement, archive/cleanup |
 | `report_extract.py` | Extracts the single fenced `json` report from the last assistant `message_end` before `agent_settled` |
-| `manifest.py` | Exact manifest/results schema validation, immutable manifest writer, secret-scanned trace publishing, local manifest index |
-| `scorer.py` | Independent offline evidence verification, `top1Hit`/`top3Hit`/`evidenceVerifiedRate`, token usage, contamination detection |
+| `manifest.py` | Exact manifest/results schema validation, immutable manifest writer, secret-scanned trace publishing, published per-run report validation, local manifest index |
+| `scorer.py` | Independent offline evidence verification, `top1Hit`/`top3Hit`/`evidenceVerifiedRate`, token usage, contamination detection, audit summary |
+| `cause_taxonomy.py` | Public 16-code `causeCode` list kept in parity with `tools/incident-agent/src/context/cause-taxonomy.ts` |
+| `recompute_published.py` | Offline recomputation of a published batch from public manifest/results/traces/reports, fixtures, and frozen reference answers |
 | `summarize_results.py` | Reads `results.jsonl`, computes per-case means and macro averages, supports `--check-against` |
 | `tests/` | Synthetic unit tests; never calls real model APIs and never reads real private answers |
 
@@ -202,6 +204,54 @@ the remaining 2 runs. A case with 0 valid runs is excluded and does not shift th
 | P6 read-only results page | deferred (optional) | Not implemented in this phase |
 | P8 production `/dev/tty` confirm CLI | deferred | Contract §7.2 defers the real TTY confirmation CLI; P4 sets `P8_COMPLETION_GATE_ENABLED=false` and creates no automatic tasks |
 | P7 knowledge retrieval layer | not implemented | No knowledge source/retrieval tool exists; only the three context layers are implemented (see P7 log) |
+
+## v2 evaluation protocol (public causeCode taxonomy + published per-run reports)
+
+The v2 protocol keeps the same manifest and `results.jsonl` key sets and adds two things that make
+scoring fair and externally reproducible:
+
+1. **Public 16-code `causeCode` taxonomy.** `tools/incident-agent/src/context/cause-taxonomy.ts`
+   defines 16 generic incident categories (`CAUSE_TAXONOMY`) and
+   `renderCauseTaxonomyPrompt()`; `buildTaskSection` appends that block to the task-layer system
+   prompt for every case and for both `P7_ENABLED` settings. The block contains category
+   definitions only (no case-id or module-to-code mapping). The task layer and `runner.py` prompt
+   require the model to copy one listed code verbatim. `cause_taxonomy.py` mirrors the same list
+   in order and a parity test locks both sides. Private reference answers still list each case's
+   pre-registered `acceptableCauseCodes` subset from this public list, fixed before the batch.
+2. **Published per-run report artifacts.** Each run writes
+   `artifacts/reports/<experimentId>/<runId>.json` (contract §8.3) containing the extracted final
+   report, `usageTotals`, `auditSummary`, termination metadata, and wall latency. Before writing,
+   the report is scanned for the API key, the run `caseToken`, private answer directory strings,
+   and local absolute paths; values are scanned in parsed string fields so JSON escaping cannot
+   hide them. The checkpoint stores `reportPath` and `reportSha256`, and resume/finalization
+   require the report file to exist with a matching hash. The public manifest and `results.jsonl`
+   are unchanged.
+
+Frozen reference answers are copied verbatim into `artifacts/eval-reference/ground-truth/` (v2
+batches) and `artifacts/eval-reference/ground-truth-v1/` (v1 batches) only after the corresponding
+batch manifest was written and frozen; runtime evaluation still reads answers only from the
+external private directory. v1 per-run report snapshots were extracted offline from the local
+run archives (no model reruns) after the batch and verified against the committed v1
+`results.jsonl` before publishing.
+
+Offline recomputation (after a `git clone`, using committed public artifacts and frozen reference
+answers):
+
+```bash
+.venv/Scripts/python.exe tools/eval/recompute_published.py p4-golden-v2-full \
+  --reference-dir artifacts/eval-reference/ground-truth
+.venv/Scripts/python.exe tools/eval/recompute_published.py p4-golden-v2-p7-off \
+  --reference-dir artifacts/eval-reference/ground-truth
+.venv/Scripts/python.exe tools/eval/summarize_results.py \
+  artifacts/results/p4-golden-v2-full/results.jsonl
+```
+
+`recompute_published.py` validates trace SHA-256 against the manifest, checks `contaminated` and
+`usageTotals` against `results.jsonl`, recomputes `top1Hit`/`top3Hit`/`evidenceVerifiedRate` from
+`report.json` + original fixtures + the reference answer, and fails non-zero on any mismatch. It
+also prints a non-contract `top1ModuleMatch` diagnostic computed from the public
+`grading.moduleMatch`. The reference files are read through `scorer.read_ground_truth_file`; the
+original runtime `scorer.load_ground_truth` outside-repository guard is unchanged.
 
 ## Results
 

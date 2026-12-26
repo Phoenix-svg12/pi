@@ -97,7 +97,8 @@ PROMPT_TEMPLATE = (
     "Use search and pagination to locate relevant lines, verify exact line numbers and snippetHash values from tool outputs, "
     "and follow the task contract to return the final report. Reply with exactly one ```json fenced code block and no prose outside it, "
     "with schemaVersion=1, caseId='{case_id}', and candidates (1..5 ranked items, each with module, causeCode, "
-    "confidence 'confirmed' or 'speculative', and evidenceRefs with exact 1-based locator line and snippetHash from tool results)."
+    "confidence 'confirmed' or 'speculative', and evidenceRefs with exact 1-based locator line and snippetHash from tool results). "
+    "For causeCode, choose exactly one code from the allowed cause taxonomy provided in your task instructions."
 )
 
 _LOCAL_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))

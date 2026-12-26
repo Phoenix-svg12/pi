@@ -165,14 +165,60 @@ def _load_checkpoint(
             raise ValueError("checkpoint references an unrequested case")
         if int(run_entry["repeatIndex"]) < 0 or int(run_entry["repeatIndex"]) >= repeats:
             raise ValueError("checkpoint references an unrequested repeatIndex")
+        report_rel = record.get("reportPath")
+        if report_rel != manifest.repo_report_relpath(experiment_id, run_id):
+            raise ValueError("checkpoint reportPath mismatch")
+        report_sha = record.get("reportSha256")
+        if not isinstance(report_sha, str) or not manifest.SHA256_RE.match(report_sha):
+            raise ValueError("checkpoint reportSha256 must be 64 lowercase hex")
         trace_file = repo_root.joinpath(*str(run_entry["repoTracePath"]).split("/"))
         if not trace_file.is_file():
             # A crash after checkpointing but before trace publication (or manual cleanup): rerun.
             continue
         if manifest.sha256_file(trace_file) != run_entry["traceSha256"]:
             raise ValueError(f"published trace hash mismatch for {run_id}")
+        report_file = repo_root.joinpath(*str(report_rel).split("/"))
+        if not report_file.is_file():
+            raise ValueError(f"published report missing for {run_id}")
+        if manifest.sha256_file(report_file) != report_sha:
+            raise ValueError(f"published report hash mismatch for {run_id}")
         existing[run_id] = record
     return existing
+
+
+def _build_published_report(
+    *,
+    run_id: str,
+    case_id: str,
+    config: str,
+    repeat_index: int,
+    extraction_status: str,
+    extracted_report: object,
+    outcome: runner.RunOutcome,
+    stdout_text: str,
+    audit_text: str,
+    contaminated: bool,
+) -> dict[str, object]:
+    audit_summary = scorer.summarize_audit(audit_text)
+    if audit_summary["contaminated"] is not contaminated:
+        raise RuntimeError(f"audit contamination summary mismatch for {run_id}")
+    artifact: dict[str, object] = {
+        "schemaVersion": 1,
+        "runId": run_id,
+        "caseId": case_id,
+        "config": config,
+        "repeatIndex": repeat_index,
+        "extractionStatus": extraction_status,
+        "terminationReason": outcome.termination_reason,
+        "exitCode": outcome.exit_code,
+        "turnCount": outcome.turn_count,
+        "latencyMsWall": outcome.latency_ms,
+        "usageTotals": scorer.compute_usage_totals(stdout_text),
+        "auditSummary": audit_summary,
+        "report": extracted_report if extraction_status == "ok" else None,
+    }
+    manifest.validate_published_report(artifact)
+    return artifact
 
 
 def _write_results_jsonl(path: Path, rows: Sequence[Mapping[str, object]]) -> None:
@@ -365,6 +411,30 @@ def run_experiment(
                 "contaminated": row["contaminated"],
             }
             manifest.validate_run_entry(run_entry, experiment_id)
+            report_artifact = _build_published_report(
+                run_id=run_id,
+                case_id=case_id,
+                config=config,
+                repeat_index=repeat_index,
+                extraction_status=str(extraction["status"]),
+                extracted_report=extraction["report"],
+                outcome=outcome,
+                stdout_text=stdout_text,
+                audit_text=audit_text,
+                contaminated=bool(row["contaminated"]),
+            )
+            repo_report_rel = manifest.repo_report_relpath(experiment_id, run_id)
+            report_destination = repo_root_path.joinpath(*repo_report_rel.split("/"))
+            report_sha = manifest.publish_repo_report(
+                report_destination,
+                report_artifact,
+                forbidden_values=(
+                    resolved_key,
+                    outcome.case_token,
+                    str(ground_truth_path),
+                    str(ground_truth_path.resolve()),
+                ),
+            )
             created_at = int(time.time() * 1000)
             local_entry = {
                 "runId": run_id,
@@ -382,6 +452,8 @@ def run_experiment(
                 "createdAt": created_at,
                 "runEntry": run_entry,
                 "resultRow": row,
+                "reportPath": repo_report_rel,
+                "reportSha256": report_sha,
                 "localRawTracePath": local_entry["localRawTracePath"],
                 "policyAuditLocalPath": local_entry["policyAuditLocalPath"],
             }
@@ -423,6 +495,21 @@ def run_experiment(
             raise RuntimeError(f"published trace missing for {run_id}")
         if manifest.sha256_file(trace_path) != run_entry["traceSha256"]:
             raise RuntimeError(f"published trace hash mismatch for {run_id}")
+        report_rel = record.get("reportPath")
+        if report_rel != manifest.repo_report_relpath(experiment_id, run_id):
+            raise RuntimeError(f"published report path mismatch for {run_id}")
+        report_path = repo_root_path.joinpath(*str(report_rel).split("/"))
+        if not report_path.is_file():
+            raise RuntimeError(f"published report missing for {run_id}")
+        try:
+            published_report = json.loads(report_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise RuntimeError(f"published report unreadable for {run_id}") from exc
+        manifest.validate_published_report(published_report)
+        if published_report["runId"] != run_id or published_report["caseId"] != run_entry["caseId"]:
+            raise RuntimeError(f"published report identity mismatch for {run_id}")
+        if manifest.sha256_file(report_path) != record.get("reportSha256"):
+            raise RuntimeError(f"published report hash mismatch for {run_id}")
         trace_paths.append(trace_path)
         run_entries.append(run_entry)
         result_rows.append(result_row)
