@@ -74,11 +74,12 @@ function logSearchTool(config: IncidentConfig): ToolDefinition {
 async function search(
 	tool: ToolDefinition,
 	params: Record<string, unknown>,
+	signal?: AbortSignal,
 ): Promise<{ isError: boolean | undefined; details: LogSearchDetails; text: string }> {
 	const result = (await tool.execute(
 		"call-search",
 		params as never,
-		undefined,
+		signal,
 		undefined,
 		{} as ExtensionToolContext,
 	)) as AgentToolResult<LogSearchDetails>;
@@ -213,7 +214,7 @@ describe("log_search pagination", () => {
 		expect(first.text.split("\n")[0]).toBe(
 			"Found 150 hits (showing 1-100, offset=0, limit=100, nextOffset=100, truncated=true):",
 		);
-		expect(first.text).toContain(`L2: ${lines[1]}`);
+		expect(first.text).toContain(`L2 sha256=${sha256(lines[1])} ${lines[1]}`);
 
 		expect(first.details.evidenceRefs).toHaveLength(100);
 		for (let index = 0; index < first.details.evidenceRefs.length; index += 1) {
@@ -283,7 +284,7 @@ describe("log_search pagination", () => {
 		expect(none.details.truncated).toBe(false);
 	});
 
-	it("caps per-hit text at 500 chars and content lines at 120 chars while hashing the full source line", async () => {
+	it("caps per-hit text at 500 chars and content lines at 120 chars with hash at the line start", async () => {
 		const { ws, config } = setupWorkspace();
 		const longLine = `ERROR ${"x".repeat(800)}`;
 		writeFileSync(join(ws.readRoot, "long.log"), `${longLine}\n`, "utf8");
@@ -294,11 +295,12 @@ describe("log_search pagination", () => {
 		expect(result.details.hits[0].text.endsWith("\u2026")).toBe(true);
 		expect(result.details.evidenceRefs[0].snippetHash).toBe(sha256(longLine));
 		const contentLine = result.text.split("\n")[1];
-		expect(contentLine.startsWith("L1: ERROR ")).toBe(true);
-		const hashSuffix = ` [sha256=${sha256(longLine)}]`;
-		expect(contentLine.endsWith(hashSuffix)).toBe(true);
-		const shownText = contentLine.slice(4, contentLine.length - hashSuffix.length);
+		const prefix = `L1 sha256=${sha256(longLine)} `;
+		expect(contentLine.startsWith(prefix)).toBe(true);
+		expect(contentLine.startsWith(`${prefix}ERROR `)).toBe(true);
+		const shownText = contentLine.slice(prefix.length);
 		expect(Array.from(shownText).length).toBeLessThanOrEqual(120);
+		expect(contentLine.length).toBeLessThanOrEqual(230);
 	});
 });
 
@@ -316,6 +318,49 @@ describe("log_search matching and line normalization", () => {
 			sha256("gamma ERROR"),
 		]);
 		expect(result.text).not.toContain("\r");
+	});
+
+	it("rejects overlong patterns, bounds regex input per line, and honors abort signals", async () => {
+		const { ws, config } = setupWorkspace();
+		const tool = logSearchTool(config);
+
+		const tooLong = await search(tool, { path: "app.log", pattern: "E".repeat(129) });
+		expect(tooLong.isError).toBe(true);
+		expect(tooLong.text).toContain("pattern is too long");
+		expect(tooLong.details.evidenceRefs).toEqual([]);
+
+		const boundary = await search(tool, { path: "app.log", pattern: "E".repeat(128), literal: true });
+		expect(boundary.isError).toBe(false);
+
+		const lateMatch = `${"x".repeat(2100)}ERROR`;
+		writeFileSync(join(ws.readRoot, "late.log"), `${lateMatch}\n`, "utf8");
+		const regexResult = await search(tool, { path: "late.log", pattern: "ERROR" });
+		expect(regexResult.isError).toBe(false);
+		expect(regexResult.details.totalHits).toBe(0);
+		const literalResult = await search(tool, { path: "late.log", pattern: "ERROR", literal: true });
+		expect(literalResult.details.totalHits).toBe(1);
+
+		const controller = new AbortController();
+		controller.abort();
+		const aborted = await search(tool, { path: "app.log", pattern: "ERROR" }, controller.signal);
+		expect(aborted.isError).toBe(true);
+		expect(aborted.text.toLowerCase()).toContain("cancel");
+		expect(aborted.details.evidenceRefs).toEqual([]);
+	});
+
+	it("limits baseline collection to a safe cap while still counting total hits", async () => {
+		const { ws, config } = setupWorkspace(false);
+		const lines = Array.from({ length: 5100 }, (_, index) => `ERROR line=${index + 1}`);
+		writeFileSync(join(ws.readRoot, "many.log"), lines.join("\n"), "utf8");
+		const tool = logSearchTool(config);
+		const result = await search(tool, { path: "many.log", pattern: "ERROR" });
+		expect(result.isError).toBe(false);
+		expect(result.details.totalHits).toBe(5100);
+		expect(result.details.hits).toHaveLength(5000);
+		expect(result.details.evidenceRefs).toHaveLength(5000);
+		expect(result.details.nextOffset).toBeNull();
+		expect(result.details.truncated).toBe(false);
+		expect(result.text).toContain("baseline collects at most 5000 hits");
 	});
 
 	it("supports ignoreCase, literal, and reports invalid regexes without throwing", async () => {

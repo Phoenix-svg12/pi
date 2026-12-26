@@ -280,11 +280,38 @@ describe("evidence registry and context injection", () => {
 			missingPointers: [],
 		});
 		expect(index.content).toContain("[incident evidence index] refs=4 shown=4");
-		expect(index.content).toContain(`[log=app.log:92 hash=${ref1.snippetHash.slice(0, 12)}]`);
-		expect(index.content).toContain("2026-12-20T14:00:00.000Z ERROR pool exh\u2026");
-		expect(index.content).toContain(`[log=app.log:95 hash=${ref2.snippetHash.slice(0, 12)}]`);
-		expect(index.content).toContain(`[metric=metrics.jsonl:5 hash=${metric.snippetHash.slice(0, 12)}]`);
-		expect(index.content).toContain(`[change=changes.jsonl:1 hash=${change.snippetHash.slice(0, 12)}]`);
+		const lines = index.content.split("\n");
+		const parseRefLine = (line: string): { entry: Record<string, unknown>; excerpt: string } => {
+			const match = /^L(\d+) (\{.*\}) \| (.*)$/.exec(line);
+			expect(match, line).not.toBeNull();
+			if (!match) throw new Error(`unexpected index line: ${line}`);
+			return { entry: JSON.parse(match[2]) as Record<string, unknown>, excerpt: match[3] };
+		};
+		const logLine = parseRefLine(lines.find((line) => line.startsWith("L92 ")) ?? "");
+		expect(logLine.entry).toEqual({
+			kind: "log",
+			source: "app.log",
+			locator: { line: 92 },
+			snippetHash: ref1.snippetHash,
+		});
+		expect(Array.from(logLine.excerpt).length).toBeLessThanOrEqual(30);
+		expect(logLine.excerpt.startsWith("2026-12-20T14:00:00.000Z ERR")).toBe(true);
+		expect(index.content).toContain(ref1.snippetHash);
+		expect(index.content).toContain(ref2.snippetHash);
+		const metricLine = parseRefLine(lines.find((line) => line.startsWith("L5 ")) ?? "");
+		expect(metricLine.entry).toEqual({
+			kind: "metric",
+			source: "metrics.jsonl",
+			locator: { line: 5, metric: "http_errors_total", labels: { pod: "gateway" }, ts: "2026-12-20T15:00:00.000Z" },
+			snippetHash: metric.snippetHash,
+		});
+		const changeLine = parseRefLine(lines.find((line) => line.startsWith("L1 ")) ?? "");
+		expect(changeLine.entry).toEqual({
+			kind: "change",
+			source: "changes.jsonl",
+			locator: { line: 1, commit: "a1b2c31" },
+			snippetHash: change.snippetHash,
+		});
 		expect(index.content).not.toContain(REEXAMINE_MARKER);
 	});
 
@@ -417,7 +444,7 @@ describe("evidence registry and context injection", () => {
 		expect(result.messages[1]).toBe(malformed);
 	});
 
-	it("caps the injected index at 50 refs and truncates excerpts to 40 code points", async () => {
+	it("caps the injected index at 25 complete refs, truncates excerpts to 30 code points, and stays within 8192 bytes", async () => {
 		const ext = await startExtension();
 		const longExcerpt = "详情🎉".repeat(100);
 		const refs = Array.from({ length: 60 }, (_, index) =>
@@ -432,22 +459,55 @@ describe("evidence registry and context injection", () => {
 		const injected = injectedMessages(result.messages);
 		expect(injected).toHaveLength(1);
 		const content = injected[0].content;
-		const refLines = content.split("\n").filter((line) => line.startsWith("[log="));
+		const refLines = content.split("\n").filter((line) => /^L\d+ \{/.test(line));
 		expect(refLines).toHaveLength(MAX_INDEX_REFS);
-		expect(content).toContain(`+${60 - MAX_INDEX_REFS} more refs held in the run registry`);
+		expect(content).toContain(`+${60 - MAX_INDEX_REFS} more refs in registry (re-run log_search to re-fetch)`);
+		expect(Buffer.byteLength(content, "utf8")).toBeLessThanOrEqual(8192);
 		for (const line of refLines) {
-			const match = /^\[log=app\.log:\d+ hash=[0-9a-f]{12}\] (.*)$/.exec(line);
+			const match = /^L(\d+) (\{.*\}) \| (.*)$/.exec(line);
 			expect(match, line).not.toBeNull();
 			if (!match) continue;
-			expect(Array.from(match[1]).length).toBeLessThanOrEqual(40);
+			const entry = JSON.parse(match[2]) as { snippetHash: string; locator: { line: number } };
+			expect(entry.snippetHash).toMatch(/^[0-9a-f]{64}$/);
+			expect(entry.locator.line).toBe(Number(match[1]));
+			expect(Array.from(match[3]).length).toBeLessThanOrEqual(30);
 		}
-		expect(content).not.toContain("详情🎉".repeat(50));
+		expect(content).not.toContain("详情🎉".repeat(20));
 		expect(injected[0].details).toEqual({
 			compactIndexVersion: 1,
 			refCount: 60,
 			shownRefCount: MAX_INDEX_REFS,
 			missingPointers: [],
 		});
+	});
+
+	it("trims ref lines to keep the injected index within 8192 bytes for large locators", async () => {
+		const ext = await startExtension();
+		const refs: EvidenceRef[] = Array.from({ length: 30 }, (_, index) => ({
+			kind: "metric",
+			source: "metrics.jsonl",
+			locator: {
+				line: index + 1,
+				metric: "http_errors_total",
+				labels: { pod: "gateway", detail: "x".repeat(600) },
+				ts: "2026-12-20T15:00:00.000Z",
+			},
+			snippetHash: sha256(`metric-${index}`),
+			excerpt: "metric excerpt",
+		}));
+		await recordToolEvidence(ext.harness, ext.ctx, "log_parse", refs, "call-large");
+		const result = (await ext.harness.dispatch(
+			"context",
+			{ type: "context", messages: [userMessage("go")] },
+			ext.ctx,
+		)) as ContextResult;
+		const injected = injectedMessages(result.messages);
+		expect(injected).toHaveLength(1);
+		expect(Buffer.byteLength(injected[0].content, "utf8")).toBeLessThanOrEqual(8192);
+		expect(injected[0].content).toContain("more refs in registry (re-run log_search to re-fetch)");
+		const shown = injected[0].details?.shownRefCount as number;
+		expect(shown).toBeGreaterThan(0);
+		expect(shown).toBeLessThan(30);
 	});
 });
 

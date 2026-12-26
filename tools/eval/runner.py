@@ -120,6 +120,7 @@ class RunOptions:
     total_timeout_ms: int = DEFAULT_TOTAL_TIMEOUT_MS
     keep_workdirs: bool = False
     shell_verified: bool = True
+    git_bash_path: str | None = None
     service_start_timeout_s: float = DEFAULT_SERVICE_START_TIMEOUT_S
     service_start_attempts: int = DEFAULT_SERVICE_START_ATTEMPTS
     poll_interval_s: float = 0.1
@@ -222,6 +223,7 @@ def build_pi_args(
     cli_js: Path | str,
     repo_root: Path | str,
     sessions_dir: Path | str,
+    agent_dir: Path | str,
     config_path: Path | str,
     prompt: str,
 ) -> list[str]:
@@ -243,6 +245,8 @@ def build_pi_args(
         "--no-extensions",
         "--session-dir",
         str(sessions_dir),
+        "--agent-dir",
+        str(agent_dir),
         "--tools",
         TOOLS,
         "--incident-config",
@@ -393,6 +397,10 @@ def copy_case_inputs(source_case_dir: Path | str, case_dir: Path | str) -> dict[
         data = (source / name).read_bytes()
         source_hashes[name] = hashlib.sha256(data).hexdigest()
     shutil.copytree(source, destination)
+    # A project `.pi/settings.json` inside the case would override the wrapper's isolated agent
+    # settings (including shellPath), so refuse any fixture that carries one.
+    if (destination / ".pi").exists():
+        raise RuntimeError("case input must not contain a .pi directory or settings.json")
     for name in REQUIRED_CASE_FILES:
         copied = (destination / name).read_bytes()
         if hashlib.sha256(copied).hexdigest() != source_hashes[name]:
@@ -517,10 +525,27 @@ def run_once(options: RunOptions) -> RunOutcome:
     case_dir = run_dir / "case"
     scratch_dir = run_dir / "scratch"
     sessions_dir = run_dir / "sessions"
+    agent_dir = run_dir / "agent"
     logs_dir = run_dir / "logs"
-    for directory in (run_dir, scratch_dir, sessions_dir, logs_dir):
+    for directory in (run_dir, scratch_dir, sessions_dir, agent_dir, logs_dir):
         directory.mkdir(parents=True, exist_ok=True)
     copy_case_inputs(Path(options.fixtures_root) / options.case_id, case_dir)
+
+    # Isolate pi's global settings (including shellPath) in <runDir>/agent via --agent-dir. The
+    # shellPath is written only when the preflight-verified Git Bash path is available; otherwise
+    # the runtime config stays shell.verified=false so every bash call fails closed.
+    git_bash_path: str | None = None
+    effective_shell_verified = False
+    if options.shell_verified:
+        candidate_bash = options.git_bash_path if options.git_bash_path is not None else resolve_git_bash()
+        if not candidate_bash or not Path(candidate_bash).is_file():
+            raise RuntimeError("Git Bash not found; cannot set shell.verified=true")
+        git_bash_path = str(Path(candidate_bash).resolve())
+        effective_shell_verified = True
+        (agent_dir / "settings.json").write_text(
+            json.dumps({"shellPath": git_bash_path}, indent=2) + "\n",
+            encoding="utf-8",
+        )
 
     raw_trace_path = run_dir / "raw-terminal.jsonl"
     policy_audit_path = run_dir / "policy-audit.jsonl"
@@ -565,7 +590,7 @@ def run_once(options: RunOptions) -> RunOutcome:
                 port=port,
                 case_token=case_token,
                 p7_enabled=options.p7_enabled,
-                shell_verified=options.shell_verified,
+                shell_verified=effective_shell_verified,
             )
             config_path.write_text(json.dumps(config, indent=2), encoding="utf-8")
             proc = _spawn_service(options, config_path, port, service_log_handle)
@@ -599,6 +624,7 @@ def run_once(options: RunOptions) -> RunOutcome:
             cli_js=options.cli_js,
             repo_root=options.repo_root,
             sessions_dir=sessions_dir,
+            agent_dir=agent_dir,
             config_path=config_path,
             prompt=prompt,
         )

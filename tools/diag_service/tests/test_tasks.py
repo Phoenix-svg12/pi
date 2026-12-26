@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sqlite3
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+import app.tasks as tasks_module
 from app.db import TaskDatabase
 from app.tasks import TASK_FIELDS, TaskError, TaskService
 from task_support import change_ref, copy_case, line_at, log_ref, make_report, metric_ref, run
@@ -801,3 +805,306 @@ def test_task_state_disabled_rejects_every_write_without_db_changes(tmp_path: Pa
     assert TaskService.confirmCompletion is TaskService.confirm_completion
     assert TaskService.heartbeatScan is TaskService.heartbeat_scan
     assert TaskService.resumeTask is TaskService.resume_task
+
+
+def make_shared_services(
+    tmp_path: Path,
+    *,
+    clocks: list[FakeClock] | None = None,
+) -> tuple[list[TaskService], list[TaskDatabase], Path]:
+    """Create independent TaskDatabase/TaskService instances over the same SQLite file."""
+    root = copy_case(tmp_path / "case")
+    db_path = tmp_path / "tasks.db"
+    databases = [TaskDatabase(db_path) for _ in range(2)]
+    services = [
+        TaskService(
+            databases[index],
+            root,
+            task_state_enabled=True,
+            clock_ms=clocks[index] if clocks is not None else FakeClock(),
+        )
+        for index in range(2)
+    ]
+    return services, databases, root
+
+
+def test_concurrent_create_same_task_id_different_run_id_returns_one_conflict(tmp_path: Path) -> None:
+    services, databases, _root = make_shared_services(tmp_path)
+
+    for round_index in range(5):
+        task_id = f"task-shared-{round_index}"
+        barrier = threading.Barrier(2)
+
+        def attempt(service: TaskService, run_id: str) -> tuple[str, object]:
+            barrier.wait(timeout=5)
+            try:
+                return "ok", service.create_task(run_id, "case-01", task_id=task_id)
+            except TaskError as exc:
+                return "err", exc
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [
+                pool.submit(attempt, services[0], f"run-a-{round_index}"),
+                pool.submit(attempt, services[1], f"run-b-{round_index}"),
+            ]
+            results = [future.result(timeout=15) for future in futures]
+
+        successes = [result for result in results if result[0] == "ok"]
+        failures = [result for result in results if result[0] == "err"]
+        assert len(successes) == 1, results
+        assert len(failures) == 1, results
+        error = failures[0][1]
+        assert isinstance(error, TaskError)
+        assert error.http_status == 409
+        assert error.code == 4010
+        assert error.reason == "conflict"
+        rows = [row for row in task_rows(databases[0]) if row["taskId"] == task_id]
+        assert len(rows) == 1
+        assert rows[0]["state"] == "running"
+
+
+def test_concurrent_submit_for_review_allows_only_one_success(tmp_path: Path) -> None:
+    services, databases, root = make_shared_services(tmp_path)
+    service_a, service_b = services
+
+    for round_index in range(3):
+        task_id = f"task-submit-{round_index}"
+        run_id = f"run-submit-{round_index}"
+        service_a.create_task(run_id, "case-01", task_id=task_id)
+        barrier = threading.Barrier(2)
+
+        def submit(service: TaskService) -> tuple[str, object]:
+            barrier.wait(timeout=5)
+            try:
+                task = asyncio.run(
+                    service.submit_for_review(task_id, {"report": make_report([log_ref(root)])})
+                )
+                return "ok", task
+            except TaskError as exc:
+                return "err", exc
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [pool.submit(submit, service_a), pool.submit(submit, service_b)]
+            results = [future.result(timeout=15) for future in futures]
+
+        successes = [result for result in results if result[0] == "ok"]
+        failures = [result for result in results if result[0] == "err"]
+        assert len(successes) == 1, results
+        assert len(failures) == 1, results
+        submitted = successes[0][1]
+        assert isinstance(submitted, dict)
+        assert submitted["state"] == "awaiting_confirm"
+        error = failures[0][1]
+        assert isinstance(error, TaskError)
+        assert error.http_status == 409
+        assert error.code == 4010
+        assert error.reason == "invalid_state"
+        assert error.state == "awaiting_confirm"
+        rows = {row["taskId"]: row for row in task_rows(databases[0])}
+        assert rows[task_id]["state"] == "awaiting_confirm"
+        assert rows[task_id]["reportJson"] is not None
+        assert rows[task_id]["verificationJson"] is not None
+
+
+def test_interrupted_task_cannot_jump_to_awaiting_confirm_while_submit_is_in_flight(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    services, _databases, root = make_shared_services(tmp_path)
+    service_a, service_b = services
+    service_a.create_task("run-race", "case-01", task_id="task-race")
+    report = make_report([log_ref(root)])
+
+    entered = threading.Event()
+    release = threading.Event()
+    real_rewrite = tasks_module.rewrite_report
+
+    def slow_rewrite(*args: Any, **kwargs: Any) -> object:
+        entered.set()
+        assert release.wait(timeout=5)
+        return real_rewrite(*args, **kwargs)
+
+    monkeypatch.setattr(tasks_module, "rewrite_report", slow_rewrite)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(
+            lambda: asyncio.run(service_a.submit_for_review("task-race", {"report": report}))
+        )
+        assert entered.wait(timeout=5)
+        interrupted = service_b.transition_task("task-race", "interrupted")
+        assert interrupted["state"] == "interrupted"
+        release.set()
+        with pytest.raises(TaskError) as exc_info:
+            future.result(timeout=10)
+
+    exc = exc_info.value
+    assert exc.http_status == 409
+    assert exc.code == 4010
+    assert exc.reason == "invalid_state"
+    assert exc.state == "interrupted"
+    task = service_a.get_task("task-race")
+    assert task["state"] == "interrupted"
+    assert task["reportJson"] is None
+    assert task["verificationJson"] is None
+
+
+def test_concurrent_submit_and_heartbeat_only_allow_legal_final_states(tmp_path: Path) -> None:
+    clock = FakeClock()
+    services, databases, root = make_shared_services(tmp_path, clocks=[clock, clock])
+    service_a, service_b = services
+
+    for round_index in range(4):
+        task_id = f"task-heartbeat-{round_index}"
+        service_a.create_task(f"run-heartbeat-{round_index}", "case-01", task_id=task_id)
+        set_updated_at(databases[0], task_id, clock.now - 10_000)
+        barrier = threading.Barrier(2)
+
+        def submit() -> tuple[str, object]:
+            barrier.wait(timeout=5)
+            try:
+                return "ok", asyncio.run(
+                    service_a.submit_for_review(task_id, {"report": make_report([log_ref(root)])})
+                )
+            except TaskError as exc:
+                return "err", exc
+
+        def heartbeat() -> tuple[str, object]:
+            barrier.wait(timeout=5)
+            return "ok", service_b.heartbeat_scan(1000, now_ms=clock.now)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            submit_future = pool.submit(submit)
+            heartbeat_future = pool.submit(heartbeat)
+            submit_result = submit_future.result(timeout=15)
+            heartbeat_result = heartbeat_future.result(timeout=15)
+        assert heartbeat_result[0] == "ok"
+        heartbeat_outcome = heartbeat_result[1]
+        assert isinstance(heartbeat_outcome, dict)
+        final = service_a.get_task(task_id)
+        assert final["state"] in ("awaiting_confirm", "interrupted")
+        if submit_result[0] == "ok":
+            assert final["state"] == "awaiting_confirm"
+            assert heartbeat_outcome["transitioned"] == 0
+        else:
+            error = submit_result[1]
+            assert isinstance(error, TaskError)
+            assert error.http_status == 409
+            assert error.code == 4010
+            assert error.reason == "invalid_state"
+            assert error.state == "interrupted"
+            assert final["state"] == "interrupted"
+            assert heartbeat_outcome["transitioned"] == 1
+
+
+def test_concurrent_resume_and_submit_from_interrupted_never_skip_states(tmp_path: Path) -> None:
+    services, _databases, root = make_shared_services(tmp_path)
+    service_a, service_b = services
+    service_a.create_task("run-resume-race", "case-01", task_id="task-resume-race")
+    service_a.transition_task("task-resume-race", "interrupted")
+    barrier = threading.Barrier(2)
+
+    def resume() -> tuple[str, object]:
+        barrier.wait(timeout=5)
+        try:
+            return "ok", service_a.resume_task("task-resume-race", {"sessionId": "session-resumed"})
+        except TaskError as exc:
+            return "err", exc
+
+    def submit() -> tuple[str, object]:
+        barrier.wait(timeout=5)
+        try:
+            return "ok", asyncio.run(
+                service_b.submit_for_review(
+                    "task-resume-race",
+                    {"report": make_report([log_ref(root)])},
+                )
+            )
+        except TaskError as exc:
+            return "err", exc
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        resume_future = pool.submit(resume)
+        submit_future = pool.submit(submit)
+        resumed = resume_future.result(timeout=15)
+        submitted = submit_future.result(timeout=15)
+
+    assert resumed[0] == "ok"
+    assert isinstance(resumed[1], dict)
+    assert resumed[1]["state"] == "running"
+    final = service_a.get_task("task-resume-race")
+    assert final["state"] in ("running", "awaiting_confirm")
+    if submitted[0] == "ok":
+        assert final["state"] == "awaiting_confirm"
+        assert submitted[1]["state"] == "awaiting_confirm"
+    else:
+        error = submitted[1]
+        assert isinstance(error, TaskError)
+        assert error.http_status == 409
+        assert error.code == 4010
+        assert error.reason == "invalid_state"
+        assert error.state == "interrupted"
+        assert final["state"] == "running"
+
+
+def test_concurrent_confirm_completion_allows_one_success_and_preserves_confirmed_at(
+    tmp_path: Path,
+) -> None:
+    clocks = [FakeClock(1_000_000), FakeClock(2_000_000)]
+    services, databases, root = make_shared_services(tmp_path, clocks=clocks)
+    service_a, service_b = services
+    service_a.create_task("run-confirm", "case-01", task_id="task-confirm")
+    asyncio.run(
+        service_a.submit_for_review("task-confirm", {"report": make_report([log_ref(root)])})
+    )
+    barrier = threading.Barrier(2)
+
+    def provider_a(_approval: object) -> dict[str, object]:
+        barrier.wait(timeout=5)
+        return {"approved": True, "confirmedBy": "human-a"}
+
+    def provider_b(_approval: object) -> dict[str, object]:
+        barrier.wait(timeout=5)
+        return {"approved": True, "confirmedBy": "human-b"}
+
+    def confirm(
+        service: TaskService,
+        provider: Any,
+        note: str,
+    ) -> tuple[str, object]:
+        try:
+            task = asyncio.run(
+                service.confirm_completion("task-confirm", {"note": note}, provider)
+            )
+            return "ok", task
+        except TaskError as exc:
+            return "err", exc
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [
+            pool.submit(confirm, service_a, provider_a, "note-a"),
+            pool.submit(confirm, service_b, provider_b, "note-b"),
+        ]
+        results = [future.result(timeout=15) for future in futures]
+
+    successes = [result for result in results if result[0] == "ok"]
+    failures = [result for result in results if result[0] == "err"]
+    assert len(successes) == 1, results
+    assert len(failures) == 1, results
+    winner = successes[0][1]
+    assert isinstance(winner, dict)
+    assert winner["state"] == "completed"
+    loser = failures[0][1]
+    assert isinstance(loser, TaskError)
+    assert loser.http_status == 409
+    assert loser.code == 4010
+    assert loser.reason == "invalid_state"
+    assert loser.state == "completed"
+
+    rows = {row["taskId"]: row for row in task_rows(databases[0])}
+    row = rows["task-confirm"]
+    assert row["state"] == "completed"
+    assert row["confirmedBy"] == winner["confirmedBy"]
+    assert row["confirmedAt"] == winner["confirmedAt"]
+    assert row["confirmationNote"] == winner["confirmationNote"]
+    expected_confirmed_at = 1_000_000 if row["confirmedBy"] == "human-a" else 2_000_000
+    assert row["confirmedAt"] == expected_confirmed_at
+

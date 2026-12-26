@@ -157,6 +157,8 @@ Three-layer check for one `EvidenceRef`:
 
 `hasVerifiableEvidence(candidate)` is true iff `candidate.evidenceRefs` is non-empty and every ref passes all three layers. P8's main-root-cause gate uses this predicate on `candidates[0]`; the gate does not depend on the `confidence` label.
 
+`rewrite_report` is idempotent: applying it to an already rewritten report produces the same report and `VerificationContext`. The extension therefore rewrites every repeated delivery of identical report text instead of skipping based on text hashes; repeated delivery cannot resurrect a model-supplied `verifiedExcerpt`.
+
 `POST /report/verify` (read-only; same auth/validation as sections 3.1 and 3.3):
 
 - Request body: `{ "caseToken": string, "runId": string, "report": Report }`; `extra="forbid"`.
@@ -259,10 +261,13 @@ Auth is checked before body semantics: wrong/missing `caseToken` returns `401` +
 
 | Situation | Retry? | Terminal result |
 |---|---|---|
-| Connection refused / DNS failure (definitely not reached) | Yes, at most 1 retry | `error` / `conn_refused` after budget exhausted |
+| Connection refused / DNS failure (definitely not reached) | Yes, at most 1 retry, even without an idempotency key | `error` / `conn_refused` after budget exhausted |
+| Socket reset (`ECONNRESET` / `EPIPE`) after a connection was established | Without idempotency key: no; with key: at most 1 retry | `error` / `conn_refused` with `uncertain` after budget exhausted |
 | Timeout after send or HTTP 5xx, with idempotency key | Yes, at most 1 retry | `timeout` / `timeout` if timeout exhausted; `error` / `contract` for 5xx exhausted |
 | Timeout after send or HTTP 5xx, without idempotency key | No replay; mark `uncertain` | Same status/error mapping after one attempt |
 | 400 / 401 / 409 / contract error | No | `error` / `param` \| `auth` \| `contract` |
+| Invalid JSON response (`JSON.parse` fails) | No | `error` / `invalid_json` |
+| Response schema mismatch (`JSON.parse` succeeds but payload validation fails) | No | `error` / `contract` |
 | External abort | No | `error` / `contract` (not retried; never reports success) |
 
 Default single-attempt timeout is `3000 ms`; total attempts ≤ 2 when retry is enabled. The model-facing text may say `uncertain`; `uncertain` is not an event `status` value.
@@ -270,9 +275,9 @@ Default single-attempt timeout is `3000 ms`; total attempts ≤ 2 when retry is 
 ### 3.6 Circuit breaker
 
 - One breaker per diagnostic service instance (`baseUrl`), shared by `log_parse` and `log_anomaly`; do not compare states across service instances.
-- Count a call as a breaker failure only when its final outcome is `conn_refused`, `timeout`, or HTTP 5xx exhausted. Auth/param/contract failures do not count.
+- Count a call as a breaker failure only when its final outcome is `conn_refused` (including a socket reset terminal mapping), `timeout`, or HTTP 5xx exhausted. Auth/param/contract failures, HTTP 4xx errors, invalid JSON responses, and response schema mismatches are neutral and do not count; a neutral result in the closed state neither counts as a failure nor clears earlier failure counts.
 - `failureThreshold=3` consecutive failed calls within `failureWindowMs=60000` opens the breaker. A single call has at most 2 HTTP attempts and cannot open it alone.
-- While `open`, calls are rejected locally without HTTP (`status=circuit_open`, `errorKind=none`); after `openMs=30000`, one half-open probe is allowed. Probe success closes; probe failure reopens.
+- While `open`, calls are rejected locally without HTTP (`status=circuit_open`, `errorKind=none`); after `openMs=30000`, one half-open probe is allowed. Probe success closes; probe failure reopens. A neutral probe result keeps the breaker `half_open` and releases the probe slot so a later call can probe again; only a transport success closes it and only a transport failure re-opens it.
 - `circuitState` in an event is the state **after** the call completes, not before.
 
 ## 4. Tool details (`details`)
@@ -308,11 +313,13 @@ Model-visible TypeBox parameters (`additionalProperties: false`):
 `{ path: string, pattern: string, limit?: integer in [1,100], offset?: integer >= 0, ignoreCase?: boolean, literal?: boolean }`.
 
 - `path` is a logical relative path resolved under `allowedReadRoot`; P1 classifies the tool L1.
-- Default `limit=100`, maximum `100`; default `offset=0`. The tool scans lines in order, returns at most `limit` hits, computes `totalHits` over the whole file, and returns `nextOffset` (or `null` when no more hits).
+- `pattern` is limited to 128 characters (longer patterns return `isError: true`). Regex matching evaluates only the first 2000 characters of each line; `literal: true` matches the whole line.
+- Default `limit=100`, maximum `100`; default `offset=0`. The tool scans lines in order (streaming, without loading every hit into memory), returns at most `limit` hits, computes `totalHits` over the whole file, and returns `nextOffset` (or `null` when no more hits).
+- Model-visible `content` hit lines are `L<line> sha256=<64-hex> <truncated line text>`: the full `snippetHash` immediately follows the line number so truncating the display text cannot remove the hash.
 - `details`:
   `{ "schemaVersion": 1, "source": string, "pattern": string, "totalHits": integer, "offset": integer, "hits": [{ "line": integer, "text": string }], "nextOffset": integer | null, "truncated": boolean, "evidenceRefs": EvidenceRef[] }`.
 - Each hit's text is also subject to P7 model-visible truncation; `details.evidenceRefs` uses `kind="log"` with line and `snippetHash`.
-- When `P7_ENABLED=false`, the tool remains available as a plain search helper but does not enforce hit caps or pagination metadata requirements; baseline runs primarily use built-in tools.
+- When `P7_ENABLED=false`, the tool remains available as a plain search helper but does not enforce hit caps or pagination metadata requirements; baseline runs primarily use built-in tools. The baseline streams and counts all hits while collecting at most 5000 hits in memory (stated in the content note); root checks stay enabled.
 
 ## 5. Event JSONL schema (terminal trace)
 
@@ -345,7 +352,7 @@ Model-visible TypeBox parameters (`additionalProperties: false`):
 | `status` | string enum | no | `ok` \| `error` \| `blocked` \| `timeout` \| `circuit_open` | Terminal status; `uncertain` is not allowed here |
 | `errorKind` | string enum | no | `conn_refused` \| `timeout` \| `invalid_json` \| `contract` \| `auth` \| `param` \| `none` | Structured failure kind |
 | `circuitState` | string enum | no | `closed` \| `half_open` \| `open` | Breaker state **after** this call completes; per service instance |
-| `evidenceRefs` | array of EvidenceRef | no | may be `[]` | Structured evidence returned by the tool |
+| `evidenceRefs` | array of EvidenceRef | no | may be `[]` | Structured evidence returned by the tool (`log_parse`, `log_anomaly`, and valid `log_search` results) |
 | `timeoutAttempts` | number (integer) | no | `>= 0` | Number of HTTP timeouts in this call (0 normally) |
 
 Allowed `status` / `errorKind` combinations:
@@ -564,4 +571,5 @@ P4 wrapper defaults: `maxTurns=24` (`turn_end` count) and `totalTimeoutMs=300000
 - `schemaVersion` starts at `1` in this document and in all emitted artifacts.
 - Changing any field, enum, error mapping, flag name/default, path rule, manifest/results key, or event schema requires: update this file, bump `schemaVersion`, and update contract tests in the same change.
 - Post-audit documentation sync note (P8 error codes `4010`/`4011`/`4012`): these codes were already asserted by P8 tests and shipped in P8 HTTP error bodies (they never appear inside versioned `schemaVersion: 1` artifacts — runtime config, report, trace, manifest, or `results.jsonl`). To keep committed immutable P4 evaluation manifests/results valid and avoid forcing a global `schemaVersion` bump to `2`, P8's HTTP error mapping is documented in §3.3/§7.2 and locked by a contract test (`test_p8_error_codes_documented_in_contracts`) in the same change instead of a global schema bump. Also aligned cross-language config rules in §1: `diagnostic.circuit.openMs` must be `> 0` and both extension and Python service reject `P1_ENABLED=false` on sandbox branch B.
+- Second audit-fix round note (semantic corrections and implementation defect fixes): this change corrects path component resolution, grep sensitive sub-file handling, P2 repeated rewrite idempotence, P3b breaker/retry/error-kind semantics, P7 structured element-boundary truncation and full-hash evidence index, and P8 atomic task transitions. It adds, removes, or renames no field, enum value, flag, manifest/results key, report key, or event field in `schemaVersion: 1` artifacts, so `schemaVersion` stays `1`; §2.3, §3.5, §3.6, §4.1, and §5.2 wording was updated in place and the contract/regression tests were extended in the same change.
 - Contract tests must assert: EvidenceRef hash/locator rules; two-layer request rejection (`root` → 400+4001; wrong caseToken → 401+4003; same key different body → 409+4009); event field types/enums and terminal mapping; manifest has no `localRawTracePath`; results key set; flag defaults; P8 transition guards.

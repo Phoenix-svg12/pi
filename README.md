@@ -11,7 +11,7 @@
 | **P1 工具安全策略** | `tools/incident-agent/src/policy/` | 四级工具分级：L1 只读限根放行、L2 诊断与 bash 白名单语法放行、L3 scratch 内写入逐次确认（非交互拒绝）、L4 默认拒绝 | 防 shell 拼接/命令替换/重定向逃逸；`caseToken` 不入模型参数或 bash env；审计脱敏，越界尝试计污染 |
 | **P3a 诊断服务** | `tools/diag_service/` | Python FastAPI `/parse`、`/anomaly` 与 `/health`；SQLite 解析缓存与幂等去重 | `caseToken` 先鉴权再校验 body（`401+4003` / `400+4001`）；`extra="forbid"` 拒绝未声明字段（如 `root`）；无异常返回 `found=false` |
 | **P3b 工具接入与终态导出** | `src/service/client.ts`、`src/tools/diagnostic.ts`、`src/trace/terminal.ts` | 注册 `log_parse` / `log_anomaly`（模型仅传 `{path}`，封装层注入四字段 body）；按错误类型重试与熔断降级；单出口 `tool_execution_end` 导出 15 字段终态 JSONL | 幂等键 `runId:toolCallId`；区分 `timeout` 与 `conn_refused`；被 P1 拦截的工具只产生终态 `blocked` 事件；无 `eventId` 字段 |
-| **P7 最小上下文工程** | `src/context/truncate.ts`、`log-search.ts`、`evidence-registry.ts` | `tool_result` 统一截断（默认 60 行 / 8192 UTF-8 bytes 先命中者，保留头尾与异常片段，带 `[truncated: ...]` 标记）；`log_search` 分页限流（默认/上限 100）与内置 `grep` limit clamp；跨 compaction 证据索引注入与 `需重新取证` 标记 | `details.evidenceRefs` 与 `structuredContent` 不截断；截断文本附精确 `sha256` 便于模型引用；知识检索（RAG）层明确未实现（N/A） |
+| **P7 最小上下文工程** | `src/context/truncate.ts`、`log-search.ts`、`evidence-registry.ts` | `tool_result` 统一截断（默认 60 行 / 8192 UTF-8 bytes 先命中者，保留头尾与异常片段，带 `[truncated: ...]` 标记）；`log_search` 分页限流（默认/上限 100）与内置 `grep` limit clamp；跨 compaction 证据索引注入与 `需重新取证` 标记 | `details.evidenceRefs` 与 `structuredContent` 不截断；`log_search` 行首提供完整 64 位 `sha256` 与完整 `locator`，结构化诊断输出按完整元素边界截断（保留完整 `snippetHash` 与 `locator`）；知识检索（RAG）层明确未实现（N/A） |
 | **P2 证据校验与改写** | `tools/diag_service/app/evidence.py`、`api_report.py`、`src/report/capture.ts` | 三层校验（来源白名单与根约束、`locator` 行存在及 metric/change 元数据匹配、归一化行 SHA-256 匹配）；`POST /report/verify`；在 `message_end` 改写最终报告 `confidence` 并生成真实源行 `verifiedExcerpt`（≤240 码点） | `verifiedExcerpt` 只由服务端生成，剥离模型伪造引文；校验失败/超时不给 `confirmed`（降级 `unchecked` 或 `speculative`）；纯校验函数不读 `P2_ENABLED` |
 | **P8 最小任务状态** | `tools/diag_service/app/tasks.py`、`api_tasks.py`、`src/tasks/client.ts` | SQLite `tasks` 五状态状态机（`running / awaiting_confirm / completed / failed / interrupted`）；`submitForReview` 门禁校验主根因证据；`confirmCompletion` 注入确认接口生成服务端 `confirmedAt`；心跳只扫 `running`；恢复保留 `runId`/`sessionFile` | `confirmCompletion` **无 HTTP 路由、无 Agent 工具**；`completed` 终态不可回滚且通用 transition 不可达；生产 TTY 确认 CLI 明确延期，测试用 DI provider |
 | **P4 隔离评测** | `tools/eval/` | 每 run 隔离 case 副本、独立 loopback 服务与 `--session-dir`；外部 Python wrapper 控 `maxTurns` 与总超时并杀进程树；独立离线 scorer（不 import `diag_service`）；`summarize_results.py` 复算 | 私有答案放仓库外且不进 prompt/env/config；公开不可变 manifest 不含 `localRawTracePath`；部分污染失效与先 case 均值再 macro 汇总 |
@@ -25,6 +25,8 @@
   - `case-01`/`case-02` 契约 `top1Hit` 为 0 的根因是模型自由文本 `causeCode` 不在预注册精确词表内（契约不做模糊匹配）。
   - **非契约诊断**：两配置首候选 `module` 命中率均为 **9/9（100%）**，证据校验率接近 100%，说明根因方向与证据基本找对，差异集中在开放编码词表的词面一致性。
 - **P7 上下文收益**：`full` 相比 `p7_off` macro 输入 token 从 **66,579 降到 44,659（-32.92%）**；`case-big` 上 `top1Hit` 为 `1.0` vs `0.667`（`p7_off` 有 1 次标签漂移）；延迟方面 `case-big` 用 P7 更快但整体 macro 延迟略高（+16.47%），样本量仅每格 3 次，仅作方向性观察。
+
+> 以上评测数字为 v1 批次结果，产生于截断逻辑修正前的代码 commit `2c0795d`；修复后 v2 重跑结果见后续更新。
 
 ## 目录、测试与运行
 

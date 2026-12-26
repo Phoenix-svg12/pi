@@ -53,6 +53,11 @@ function connRefusedError(): TypeError {
 	return new TypeError("fetch failed", { cause });
 }
 
+function socketResetError(code: "ECONNRESET" | "EPIPE" = "ECONNRESET"): TypeError {
+	const cause = Object.assign(new Error(`socket ${code}`), { code });
+	return new TypeError("fetch failed", { cause });
+}
+
 describe("diagnostic HTTP client", () => {
 	it("POSTs the explicit four-field body to /parse and validates the response", async () => {
 		const srv = await server((_request, response) => sendJson(response, 200, makeParsePayload()));
@@ -340,7 +345,7 @@ describe("diagnostic HTTP client", () => {
 		expect(srv.requests).toHaveLength(1);
 	});
 
-	it("maps invalid JSON and response schema mismatches to error/invalid_json without retry", async () => {
+	it("maps invalid JSON to error/invalid_json and schema mismatches to error/contract without retry", async () => {
 		const invalidJson = await server((_request, response) => {
 			response.statusCode = 200;
 			response.setHeader("content-type", "application/json");
@@ -373,10 +378,97 @@ describe("diagnostic HTTP client", () => {
 		const outcomeB = await clientB.send("/parse", KEYED_BODY);
 		expect(outcomeB.kind).toBe("failed");
 		if (outcomeB.kind === "failed") {
-			expect(outcomeB.service.errorKind).toBe("invalid_json");
-			expect(outcomeB.service.status).toBe("error");
+			expect(outcomeB.service).toEqual({
+				status: "error",
+				errorKind: "contract",
+				uncertain: false,
+				timeoutAttempts: 0,
+				circuitState: "closed",
+			});
 		}
 		expect(badShape.requests).toHaveLength(1);
+	});
+
+	it("retries connection refused once without an idempotency key", async () => {
+		const srv = await server((_request, response) => sendJson(response, 200, makeParsePayload()));
+		let attempts = 0;
+		const fetchImpl: typeof fetch = (input, init) => {
+			attempts += 1;
+			if (attempts === 1) return Promise.reject(connRefusedError());
+			return fetch(input, init);
+		};
+		const client = createDiagnosticClient(makeConfig(srv.url), { fetchImpl });
+		const outcome = await client.send("/parse", UNKEYED_BODY);
+
+		expect(attempts).toBe(2);
+		expect(outcome.kind).toBe("ok");
+	});
+
+	it("does not retry a socket reset without an idempotency key and counts it toward the breaker", async () => {
+		let attempts = 0;
+		const fetchImpl: typeof fetch = () => {
+			attempts += 1;
+			return Promise.reject(socketResetError("EPIPE"));
+		};
+		const client = createDiagnosticClient(
+			makeConfig("http://127.0.0.1:1", {
+				circuit: { failureThreshold: 2, failureWindowMs: 60000, openMs: 30000 },
+			}),
+			{ fetchImpl, now: () => 1000 },
+		);
+		const first = await client.send("/parse", UNKEYED_BODY);
+		expect(attempts).toBe(1);
+		expect(first.kind).toBe("failed");
+		if (first.kind === "failed") {
+			expect(first.service).toEqual({
+				status: "error",
+				errorKind: "conn_refused",
+				uncertain: true,
+				timeoutAttempts: 0,
+				circuitState: "closed",
+			});
+		}
+		expect(client.circuitState()).toBe("closed");
+		const second = await client.send("/parse", UNKEYED_BODY);
+		expect(attempts).toBe(2);
+		expect(second.kind).toBe("failed");
+		if (second.kind === "failed") expect(second.service.circuitState).toBe("open");
+		expect(client.circuitState()).toBe("open");
+	});
+
+	it("retries a socket reset once with an idempotency key and maps exhaustion to error/conn_refused", async () => {
+		const srv = await server((_request, response) => sendJson(response, 200, makeParsePayload()));
+		let attempts = 0;
+		const fetchImpl: typeof fetch = (input, init) => {
+			attempts += 1;
+			if (attempts === 1) return Promise.reject(socketResetError("ECONNRESET"));
+			return fetch(input, init);
+		};
+		const client = createDiagnosticClient(makeConfig(srv.url), { fetchImpl });
+		const outcome = await client.send("/parse", KEYED_BODY);
+		expect(attempts).toBe(2);
+		expect(outcome.kind).toBe("ok");
+
+		let exhaustedAttempts = 0;
+		const exhaustedFetch: typeof fetch = () => {
+			exhaustedAttempts += 1;
+			return Promise.reject(socketResetError("ECONNRESET"));
+		};
+		const exhaustedClient = createDiagnosticClient(makeConfig("http://127.0.0.1:1", { timeoutMs: 500 }), {
+			fetchImpl: exhaustedFetch,
+		});
+		const exhausted = await exhaustedClient.send("/parse", KEYED_BODY);
+		expect(exhaustedAttempts).toBe(2);
+		expect(exhausted.kind).toBe("failed");
+		if (exhausted.kind === "failed") {
+			expect(exhausted.service).toEqual({
+				status: "error",
+				errorKind: "conn_refused",
+				uncertain: true,
+				timeoutAttempts: 0,
+				circuitState: "closed",
+			});
+		}
 	});
 
 	it("creates a fresh timeout signal for each attempt", async () => {
@@ -557,6 +649,120 @@ describe("diagnostic circuit breaker", () => {
 		}
 		expect(client.circuitState()).toBe("closed");
 		expect(srv.requests).toHaveLength(2);
+	});
+
+	it("keeps failure counts across neutral HTTP/auth errors in the closed state", async () => {
+		let now = 0;
+		let mode: "hang" | "401" = "hang";
+		const srv = await server((_request, response) => {
+			if (mode === "401") sendJson(response, 401, { error: { code: 4003, message: "invalid caseToken" } });
+		});
+		const client = createDiagnosticClient(makeConfig(srv.url, { timeoutMs: 30 }), { now: () => now });
+
+		const first = await client.send("/parse", KEYED_BODY);
+		expect(first.kind).toBe("failed");
+		if (first.kind === "failed") {
+			expect(first.service.status).toBe("timeout");
+			expect(first.service.circuitState).toBe("closed");
+		}
+		mode = "401";
+		const neutral = await client.send("/parse", KEYED_BODY);
+		expect(neutral.kind).toBe("failed");
+		if (neutral.kind === "failed") {
+			expect(neutral.service.errorKind).toBe("auth");
+			expect(neutral.service.circuitState).toBe("closed");
+		}
+		expect(client.circuitState()).toBe("closed");
+		mode = "hang";
+		const secondTimeout = await client.send("/parse", KEYED_BODY);
+		expect(secondTimeout.kind).toBe("failed");
+		if (secondTimeout.kind === "failed") expect(secondTimeout.service.circuitState).toBe("closed");
+		const thirdTimeout = await client.send("/parse", KEYED_BODY);
+		expect(thirdTimeout.kind).toBe("failed");
+		if (thirdTimeout.kind === "failed") {
+			expect(thirdTimeout.service.status).toBe("timeout");
+			expect(thirdTimeout.service.circuitState).toBe("open");
+		}
+		expect(client.circuitState()).toBe("open");
+	});
+
+	it("keeps the breaker half-open after neutral probe results and closes on a later successful probe", async () => {
+		let now = 0;
+		let mode: "503" | "401" | "bad_shape" | "ok" = "503";
+		const srv = await server((_request, response) => {
+			if (mode === "503") {
+				sendJson(response, 503, { error: { code: 5000, message: "unavailable" } });
+				return;
+			}
+			if (mode === "401") {
+				sendJson(response, 401, { error: { code: 4003, message: "invalid caseToken" } });
+				return;
+			}
+			if (mode === "bad_shape") {
+				sendJson(response, 200, { schemaVersion: 1, found: true, source: "app.log", anomalies: [], evidenceRefs: [] });
+				return;
+			}
+			sendJson(response, 200, makeParsePayload());
+		});
+		const client = createDiagnosticClient(
+			makeConfig(srv.url, { circuit: { failureThreshold: 1, failureWindowMs: 60000, openMs: 30000 } }),
+			{ now: () => now },
+		);
+
+		const trip = await client.send("/parse", KEYED_BODY);
+		expect(trip.kind).toBe("failed");
+		if (trip.kind === "failed") expect(trip.service.circuitState).toBe("open");
+
+		now += 30000;
+		mode = "401";
+		const authProbe = await client.send("/parse", KEYED_BODY);
+		expect(authProbe.kind).toBe("failed");
+		if (authProbe.kind === "failed") {
+			expect(authProbe.service.errorKind).toBe("auth");
+			expect(authProbe.service.circuitState).toBe("half_open");
+		}
+		expect(client.circuitState()).toBe("half_open");
+
+		mode = "bad_shape";
+		const schemaProbe = await client.send("/parse", KEYED_BODY);
+		expect(schemaProbe.kind).toBe("failed");
+		if (schemaProbe.kind === "failed") {
+			expect(schemaProbe.service.errorKind).toBe("contract");
+			expect(schemaProbe.service.circuitState).toBe("half_open");
+		}
+		expect(client.circuitState()).toBe("half_open");
+
+		mode = "ok";
+		const successProbe = await client.send("/parse", KEYED_BODY);
+		expect(successProbe.kind).toBe("ok");
+		if (successProbe.kind === "ok") expect(successProbe.service.circuitState).toBe("closed");
+		expect(client.circuitState()).toBe("closed");
+		expect(srv.requests).toHaveLength(5);
+	});
+
+	it("does not count invalid JSON or schema mismatches toward the breaker", async () => {
+		let mode: "invalid_json" | "bad_shape" = "invalid_json";
+		const srv = await server((_request, response) => {
+			if (mode === "invalid_json") {
+				response.statusCode = 200;
+				response.setHeader("content-type", "application/json");
+				response.end("not-json");
+				return;
+			}
+			sendJson(response, 200, { schemaVersion: 1, found: true, source: "app.log", anomalies: [], evidenceRefs: [] });
+		});
+		const client = createDiagnosticClient(
+			makeConfig(srv.url, { circuit: { failureThreshold: 2, failureWindowMs: 60000, openMs: 30000 } }),
+			{ now: () => 1000 },
+		);
+		for (const nextMode of ["invalid_json", "bad_shape", "invalid_json", "bad_shape"] as const) {
+			mode = nextMode;
+			const outcome = await client.send("/parse", KEYED_BODY);
+			expect(outcome.kind).toBe("failed");
+			if (outcome.kind === "failed") expect(outcome.service.circuitState).toBe("closed");
+		}
+		expect(client.circuitState()).toBe("closed");
+		expect(srv.requests).toHaveLength(4);
 	});
 
 	it("drops failures older than failureWindowMs", async () => {

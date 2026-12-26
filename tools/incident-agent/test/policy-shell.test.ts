@@ -1,3 +1,5 @@
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { parseIncidentConfig } from "../src/config.ts";
 import { classifyToolCall, createToolClassificationContext } from "../src/policy/builtin.ts";
@@ -162,6 +164,21 @@ describe("Git Bash parser and L2 whitelist", () => {
 		}
 		expect(classify("jq '.foo' .env").reasonCode).toBe("sensitive_file");
 		expect(classify("jq '.foo' ../outside.txt").reasonCode).toBe("read_outside_root");
+	});
+
+	it("follows junctions before .. and blocks escapes for bash operands", () => {
+		const { ws, classify } = setup();
+		const outer = join(ws.base, "outer");
+		mkdirSync(join(outer, "inner"), { recursive: true });
+		writeFileSync(join(outer, "leak.log"), "outer secret\n", "utf8");
+		symlinkSync(join(outer, "inner"), join(ws.readRoot, "link"), "junction");
+
+		const escaped = classify("cat link/../leak.log");
+		expect(escaped.level).toBe("L4");
+		expect(escaped.reasonCode).toBe("read_outside_root");
+		expect(classify("cat app.log")).toMatchObject({ level: "L2", reasonCode: "allowed" });
+		const missing = classify("cat missing.log");
+		expect(missing.level).toBe("L4");
 	});
 
 	it("blocks out-of-root, sensitive, and answer-path operands for every whitelisted command", () => {

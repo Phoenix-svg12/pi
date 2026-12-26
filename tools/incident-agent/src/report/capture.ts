@@ -1,6 +1,5 @@
 /** P2 report capture on message_end: extract the single JSON block, verify with the service or normalize locally, and replace the final assistant text. */
 
-import { createHash } from "node:crypto";
 import type { MessageEndEvent, MessageEndEventResult } from "@earendil-works/pi-coding-agent";
 import type { IncidentConfig } from "../types.ts";
 
@@ -46,10 +45,6 @@ function cloneJsonValue(value: unknown): unknown {
 		return copy;
 	}
 	return value;
-}
-
-function sha256(text: string): string {
-	return createHash("sha256").update(text, "utf8").digest("hex");
 }
 
 function formatReportBlock(report: JsonRecord): string {
@@ -255,58 +250,61 @@ async function callReportVerify(
 export function createReportVerifier(options: ReportVerifierOptions): ReportVerifier {
 	const fetchFn: typeof fetch = options.fetchFn ?? ((input, init) => fetch(input, init));
 	const writeLog = options.writeLog ?? defaultWriteLog;
-	const seenTextFingerprints = new Set<string>();
+	// Only guards synchronous re-entrancy on the exact same message object. Rewritten messages are
+	// new objects and are never recorded here; repeated delivery of identical forged text must be
+	// rewritten again, with server-side rewrite_report idempotence as the safety net.
+	const processingMessages = new WeakSet<object>();
 	const log = (record: Record<string, unknown>): void => writeLog({ source: LOG_SOURCE, ...record });
 
 	return {
 		async handleMessageEnd(event) {
-			const runtime = options.getRuntime();
-			if (runtime === undefined) return undefined;
-			const config = runtime.config;
-			const text = assistantText(event.message);
-			if (text === undefined) return undefined;
-			const fingerprint = sha256(text);
-			if (seenTextFingerprints.has(fingerprint)) return undefined;
-			seenTextFingerprints.add(fingerprint);
+			if (processingMessages.has(event.message)) return undefined;
+			processingMessages.add(event.message);
+			try {
+				const runtime = options.getRuntime();
+				if (runtime === undefined) return undefined;
+				const config = runtime.config;
+				const text = assistantText(event.message);
+				if (text === undefined) return undefined;
 
-			const extraction = extractReportFromAssistantText(text);
-			if (extraction.kind !== "ok") {
-				log({ event: "report_skipped", reason: extraction.kind });
-				return undefined;
-			}
-			const report = extraction.report;
+				const extraction = extractReportFromAssistantText(text);
+				if (extraction.kind !== "ok") {
+					log({ event: "report_skipped", reason: extraction.kind });
+					return undefined;
+				}
+				const report = extraction.report;
 
-			if (!config.features.P2_ENABLED) {
-				const local = normalizeReportLocal(report, false);
-				if (!local.changed) return undefined;
-				const blockText = formatReportBlock(local.report);
-				seenTextFingerprints.add(sha256(blockText));
-				log({ event: "report_local_normalized", p2Enabled: false });
+				if (!config.features.P2_ENABLED) {
+					const local = normalizeReportLocal(report, false);
+					if (!local.changed) return undefined;
+					const blockText = formatReportBlock(local.report);
+					log({ event: "report_local_normalized", p2Enabled: false });
+					return replaceAssistantText(event.message, blockText);
+				}
+
+				const outcome = await callReportVerify(config, report, fetchFn);
+				if (outcome.kind === "ok") {
+					const rewritten = sanitizeServerReport(outcome.report, outcome.verification);
+					const blockText = formatReportBlock(rewritten);
+					log({
+						event: "report_verified",
+						mainRootCauseVerified: outcome.verification.mainRootCauseVerified === true,
+						confirmedCount: countConfirmed(rewritten),
+					});
+					return replaceAssistantText(event.message, blockText);
+				}
+
+				const fallback = normalizeReportLocal(report, true).report;
+				const blockText = formatReportBlock(fallback);
+				if (outcome.kind === "http_error") {
+					log({ event: "report_verify_fallback", status: outcome.status });
+				} else {
+					log({ event: "report_verify_fallback", errorKind: outcome.errorKind });
+				}
 				return replaceAssistantText(event.message, blockText);
+			} finally {
+				processingMessages.delete(event.message);
 			}
-
-			const outcome = await callReportVerify(config, report, fetchFn);
-			if (outcome.kind === "ok") {
-				const rewritten = sanitizeServerReport(outcome.report, outcome.verification);
-				const blockText = formatReportBlock(rewritten);
-				seenTextFingerprints.add(sha256(blockText));
-				log({
-					event: "report_verified",
-					mainRootCauseVerified: outcome.verification.mainRootCauseVerified === true,
-					confirmedCount: countConfirmed(rewritten),
-				});
-				return replaceAssistantText(event.message, blockText);
-			}
-
-			const fallback = normalizeReportLocal(report, true).report;
-			const blockText = formatReportBlock(fallback);
-			seenTextFingerprints.add(sha256(blockText));
-			if (outcome.kind === "http_error") {
-				log({ event: "report_verify_fallback", status: outcome.status });
-			} else {
-				log({ event: "report_verify_fallback", errorKind: outcome.errorKind });
-			}
-			return replaceAssistantText(event.message, blockText);
 		},
 	};
 }

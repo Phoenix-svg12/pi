@@ -973,3 +973,94 @@ macro["meanTop1Hit"] = round(
 ### 6. 后续修正
 
 （暂无）
+
+---
+
+## 第二轮外部审查缺陷修复（路径/P2 幂等/P3b/P7 元素截断/P8 原子性）
+
+### 1. 改了什么
+
+**文件清单**（28 个文件，代码/测试/契约/README；未改 `artifacts/manifests|results|traces` 下任何已提交文件）：
+
+- P1 路径与 grep：`tools/incident-agent/src/policy/paths.ts`、`policy/builtin.ts`、`test/policy-paths.test.ts`、`test/policy-builtin.test.ts`、`test/policy-shell.test.ts`
+- P2 报告捕获：`tools/incident-agent/src/report/capture.ts`、`test/report-capture.test.ts`、`tools/diag_service/tests/test_evidence.py`
+- P3b 客户端/熔断/重试：`tools/incident-agent/src/service/client.ts`、`test/service-client.test.ts`
+- eval shellPath 隔离：`tools/eval/runner.py`、`tools/eval/run_eval.py`、`tools/eval/tests/test_wrapper.py`
+- P7 截断/检索/证据索引/终态：`tools/incident-agent/src/context/truncate.ts`、`log-search.ts`、`evidence-registry.ts`、`src/trace/terminal.ts` 及对应 4 个测试文件
+- P8 原子性与扩展状态：`tools/diag_service/app/db.py`、`app/tasks.py`、`tests/test_tasks.py`、`tools/incident-agent/src/index.ts`、`test/tasks-client.test.ts`
+- 契约/文档：`docs/contracts.md`（§2.3/§3.5/§3.6/§4.1/§5.2/§9，`schemaVersion` 保持 `1`）、`README.md`（P7 描述修正 + v1 评测数字括注）
+
+**关键片段**（节选；完整实现见源码）：
+
+```ts
+// policy/paths.ts：先按真实路径逐段跟随链接，再处理 ..；读目标要求存在普通文件，目录类传 dirOrFile
+current = realpathSync(candidate);            // link -> real link target
+// .. 在当前已解析真实路径上 dirname；enteredRoot 后逃逸立即拒绝
+const check = context.roots.checkReadPath(operand, context.cwd, { expect: "dirOrFile" });
+// grep 目录目标做深度<=4/<=2000 项有界敏感文件枚举，fails closed
+
+// service/client.ts：neutral 不清 failure；socket reset 仅带 key 重试；schema_mismatch -> contract
+if (probe) { this.probeInFlight = false; if (verdict === "success") ... else if (verdict === "failure") ... return; }
+
+// diag_service/app/db.py + tasks.py：BEGIN IMMEDIATE 事务 + 条件 UPDATE + rowcount 校验
+connection.execute("BEGIN IMMEDIATE")
+UPDATE tasks SET state = 'awaiting_confirm', ... WHERE taskId = ? AND state = 'running'
+if cursor.rowcount != 1: raise _invalid_state(latest_state, "...")
+
+// index.ts：仅成功提交后记录 lastSubmittedReport，失败可重试；aborted 直接跳过
+if (outcome.submitted === true) runtime.lastSubmittedReport = report;
+```
+
+- 测试口径调整（非新增）：`policy-builtin` 中裸 `grep` 因根目录存在敏感文件改为带安全 glob（如 `*.log`）或文件目标；`context-log-search` 内容行由 `L<n>: ... [sha256=...]` 改为 `L<n> sha256=<64> ...`；`evidence-registry` 索引改为完整 `locator`+64 位 hash、25 条/30 字摘要；`service-client` 响应 schema 不符由 `invalid_json` 改为 `contract`；`report-capture` 的“同文本第二次跳过”测试改为“两次伪造原文都重写 + 已清洗文本再次进入幂等”。
+- 未变项：15 字段终态 schema、报告字段、manifest/results 键集合、`EvidenceRef` 字段、`errorKind` 枚举值集合、`schemaVersion: 1`、trace/manifest/results 公开产物。
+
+### 2. 为什么（审查发现、复现、根因与修法）
+
+逐项核对均**复现属实**：
+
+1. **P1 `resolveOperand` 先词法归一化 `..` 再解析链接**：`link/../leak.log` 被词法折叠成 `readRoot/leak.log`，绕过 junction 目标在根外的语义。修法为从 `baseDir` 真实路径按原始段逐段解析：遇存在段先 `realpathSync` 再继续，遇到不存在段后剩余段按词法拼并继续处理 `..`；进入允许根后离开立即拒绝。`read`/`log_search`/bash 文件操作数要求存在普通文件（`expect: "file"`），`grep`/`find`/`ls` 允许文件或目录（`expect: "dirOrFile"`）。写路径走同一解析器，中间 junction 逃逸自然被拒。
+2. **P1 `grep` 目录内敏感子文件**：原先只检查 `path` 与 `glob` 逃逸，`grep {path:"sub"}` 可匹配 `sub/server.pem`/`.env`。新增 `isSensitiveGrepGlob` 与有界目录枚举 `scanGrepDirectoryForSensitiveFiles`（深度 ≤4、≤2000 项，超限 fail-closed）；目录内发现敏感文件时仅允许不匹配任何敏感路径的简单安全 glob（如 `app.log`/`*.txt`），否则 L4 `sensitive_file`。
+3. **P2 原文指纹去重跳过**：`seenTextFingerprints` 使相同伪造原文第二次 `message_end` 直接跳过、保留伪造 `verifiedExcerpt`。删除原文/改写文本加入集合；仅用 `WeakSet<object>` 按当前 `event.message` 对象引用防同步重入，替换后的新对象绝不入集合；服务端 `rewrite_report` 幂等性由 Python 测试固定。同一伪造原文重复投递每次都重写。
+4. **P3b 熔断/重试/错误类型**：`http_error`/`invalid_response` 原先返回 `success`，401 会清空 `failures`；`ECONNRESET/EPIPE` 与 `ECONNREFUSED` 同组导致无键也重试；schema 不符也报 `invalid_json`。现改为：`http_error`、`invalid_json_response`、`schema_mismatch` 为 neutral，closed 态不清空 failures，half_open 中性探测保持 `half_open` 并释放探测槽；拆 `PRE_CONNECT_CODES`（无键可重试 1 次）与 `SOCKET_RESET_CODES`（无键不重试，有键最多 1 次，终态 `error/conn_refused`+uncertain，计熔断 failure）；`JSON.parse` 抛错→`invalid_json`，payload 校验失败→`contract`，两者均 neutral、不重试。
+5. **`shellPath` 实际隔离**：`build_pi_args` 原未传 `--agent-dir`，pi 仍读宿主机全局 `settings.json` 的 `shellPath`。现在每次 run 创建 `<runDir>/agent/settings.json`（仅 `shell.verified=true` 且预检 Git Bash 存在时写入 `{"shellPath": "<绝对路径>"}`，Windows 下 `getShellConfig` 用 `accessSync`+`win32.normalize`，正/反斜杠均可且必须是 `bash.exe`），并传 `--agent-dir`；`shell.verified` 与实际写入绑定；`copy_case_inputs` 断言 case 副本无 `.pi` 目录（否则拒绝）。
+6. **P7 截断/检索/证据索引与终态**：原先按字节从 JSON 中间截断产生无效 JSON，`log_search` 把 `sha256` 放行尾可被截掉、`readFileSync` 全量读、无正则边界，证据索引只留 12 位 hash 且无完整 locator，`log_search` 终态 `evidenceRefs` 恒为空。现改为：含 `anomalies`/`evidenceRefs` 的诊断 JSON 按完整元素边界收缩（优先保留完整顶层 `evidenceRefs`，再完整 `anomalies`；每行紧凑 JSON + 首行摘要注明 `truncated: showing X/Y evidenceRefs` + 原 marker 字面量；极端字节保留合法 JSON 与空数组），`details`/`structuredContent` 原样；`selectLines` 未用满命中配额回填普通行；`log_search` 改为 `createReadStream`+`readline` 流式计数/只收集当前页，行格式 `L<line> sha256=<64hex> <text>`，pattern ≤128 字符、正则仅匹配每行前 2000 字符、支持 abort 返回 `isError`；`P7_ENABLED=false` 流式计数并最多收集 5000 条；证据索引每行含完整 `locator` + 完整 64 位 `snippetHash`（≤25 条、摘要 ≤30 字、总字节 ≤8192，超出写 `+N more refs in registry (re-run log_search to re-fetch)`）；终态导出在 `log_search` ok 结果且 `details.schemaVersion===1`/`evidenceRefs` 合法时写入 `evidenceRefs`。README 失实描述已修正并给 v1 数字加注。
+7. **P8 原子性与扩展提交状态**：`locked_connection` 是 autocommit，先读后写无写锁、`UPDATE` 无状态条件，并发可能覆盖状态或抛 `IntegrityError` 成 500。新增 `immediate_transaction()`（`BEGIN IMMEDIATE`/异常 `ROLLBACK`/成功 `COMMIT`），`create_task`/`transition_task`/`submit_for_review`/`confirm_completion`/`heartbeat_scan`/`resume_task` 全部改为事务内检查+条件 `UPDATE ... WHERE taskId=? AND state=?`+`rowcount==1` 校验，`IntegrityError`（主键/唯一约束）映射为 409+4010 `conflict`。扩展侧：`message_end` 非报告文本重置 `latestReport=undefined`；`agent_settled` 先检查 `event.aborted`；`p8Submitted` 改为 `p8InFlight` 防重入 + 成功后 `lastSubmittedReport` 引用记录，网络/5xx/门禁拒绝后后续 settle 或新报告可重试。
+8. **备选方案与代价/牺牲**：P1 未选择“只做词法前缀校验”，因为无法覆盖 junction/符号链接语义；代价是对 `>2000` 项或深度 `>4` 的 grep 目录 fail-closed，需缩小目录或给安全 glob。P2 未保留全局文本去重，因为会吞掉重复投递的伪造引文；代价是重复文本会多一次本地 P2 HTTP（幂等）。P3b 选择保留契约既有 `errorKind` 枚举，socket reset 终态仍映射为 `conn_refused` 并在契约 §3.5 写明；未新增枚举值。P7 结构化截断选择优先保留顶层 `evidenceRefs` 完整项（可能牺牲部分 `anomalies` 数量）而非字段级裁剪；代价是截断后 JSON 为单行、可读性低于原多行，但保证可 `JSON.parse` 且 hash/locator 完整。P8 选择在事务内做状态校验与条件更新并对外抛 409 而非静默跳过冲突（客户端可感知并发冲突）；代价是 SQLite 写锁串行化并发提交。
+
+### 3. 过程中遇到的问题（现象→定位→根因→解决→教训）
+
+- **测试夹具名 `secret.log` 被既有敏感黑名单命中**：新建的 junction 逃逸测试原本用 `outer/secret.log`，`checkReadPath` 返回 `sensitive_file` 而非预期的 `read_outside_root`；定位到 `SENSITIVE_BASENAMES` 的 `/^secrets?(\..*)?$/i` 会匹配 `secret.log`。没有放宽既有敏感规则（安全优先），将逃逸测试文件改名为 `leak.log`，并保留敏感文件断言。
+- **escape 提前返回丢失 `answer_path` 优先级**：逐段解析在 `readRoot/answers` junction 离开 readRoot 时立即返回失败，原测试期望 `answer_path` 而非 `read_outside_root`。在失败结果带 `escapePath`，先做答案/敏感判定再退化为 `read_outside_root`，既保持立即拒绝也保留更准确的污染原因码。
+- **结构化截断摘要丢失 `truncated: showing X/Y evidenceRefs`**：首版 `fitHeader` 在字节预算紧时截断了整个 header。改为强制保留 note，优先截断/丢弃原摘要前缀；数组中元素计数由二分搜索在 note 必须保留的约束下寻找最大可容纳数量。
+- **pre-aborted `log_search` 产生未处理 ENOENT**：先创建 `ReadStream` 再走 abort 分支并立即 `destroy()`，流打开失败在返回后触发未处理错误；改为创建流之前检查 `signal.aborted`，并在读取循环/流错误分支统一返回取消结果。
+- **证据索引摘要长度断言边界**：30 码点截断会切掉第 30 个字符并加省略号（`ERROR` 刚好跨过边界），按实现修正测试断言为前缀 `... ERR`。
+- **测试中 heredoc 写入截断**：追加 P8 并发测试时 shell heredoc 被截断，立即回读文件尾部确认并从已知行截断后改用结构化编辑重新追加；教训是大段测试追加后必须回读确认尾部完整。
+
+### 4. 验证结果（全部实跑，区分单测/真实 smoke）
+
+- **TS vitest**（`node node_modules/vitest/dist/cli.js --run --config tools/incident-agent/vitest.config.ts`）：`Test Files 16 passed (16)`、`Tests 171 passed (171)`；基线 146 项全保留，新增 25 项回归（policy 4、report-capture 1、service-client 5、truncate 4、log-search 3、evidence-registry 1、trace-terminal 2、tasks-client 5）。修改口径的原有测试见 §1。
+- **TS 类型检查**：`node node_modules/typescript/bin/tsc --noEmit -p tools/incident-agent/tsconfig.json` → exit `0`。
+- **Python pytest**（`PYTHONDONTWRITEBYTECODE=1 .venv/Scripts/python.exe -m pytest -p no:cacheprovider tools/diag_service/tests tools/eval/tests -q`）：`131 passed`（原 122 项保留；新增 9 项：`rewrite_report` 幂等 1、P8 多实例并发 6、wrapper `.pi`/未验证 shell 2）。其中 P8 并发测试覆盖：同 taskId 不同 runId 双实例 → 恰好 1 个 200/1 个 409 conflict；并发 submit → 恰好 1 个进 awaiting_confirm/1 个 409；慢验证中并发转 interrupted → submit 409 且不变 awaiting_confirm；submit 与心跳并发 → 终态仅合法两种；resume 与 submit 并发 → 无非法跳变；并发 confirmCompletion → 1 成功/1 409 且 `confirmedAt` 不被二次覆盖。
+- **根仓库 `npm run check`**：全部检查阶段通过（biome/tsc/p4 mutation paths/pinned deps/entry graphs/runtime deps/model type comparisons/ts imports），exit `0`。
+- **真实 pi smoke**（脚本与产物全部在 gitignored `artifacts/raw/audit-fix/`，`smoke_real_runs.py` 复用 `runner.run_once` 自动解析 node/cli、新 `--agent-dir` 与 settings.json，不写公开 manifest/results/traces）：
+  - `case-big`（P7_ENABLED=true）：`completed`、exit 0、4 turns、5328ms；工具 `bash/log_search/log_parse`，trace 3 条 15 字段合法且 seq/集合一致；bash 在隔离 Git Bash 真实执行并截断（60 行/6117 bytes/带 marker，audit L2 allowed）；`log_search` trace `evidenceRefs=11` 非空且内容 11 行均为 `L<n> sha256=<64hex>`；`log_parse` 截断输出 JSON 可解析，保留 21 个完整可用 ref（16 顶层 + anomaly，含完整 64 位 hash 与 locator）；报告提取 `ok`（首候选 4 个 refs）；`agent/settings.json` shellPath 等于预检 Git Bash。
+  - `case-01`：`completed`、exit 0、4 turns、4422ms；`log_search` trace `evidenceRefs=20`；诊断输出 JSON 可解析、27 个完整 ref；bash 真实执行（60 行/6033 bytes/marker）；报告提取 `ok`。
+  - 与修复前样本只读对比（`artifacts/raw/p7/smoke-p7-on.jsonl`）：旧代码 `log_parse`/`log_anomaly` 截断内容 JSON 解析均失败（完整可用 ref=0，且 `log_search` trace evidenceRefs=0）；新代码对应为 21/27 个完整 ref、`log_search` 11/20 个，满足“完整可用 sha256 明显多于修复前”。
+  - **P8 真实本地服务 smoke**（`smoke_p8.py`：两个真实 uvicorn 进程共享同一 `tasks.db`）：`cleanedReportStored=true`（含伪造 `verifiedExcerpt` 的提交落库后无 `verifiedExcerpt`/伪造串）；并发同 taskId 创建返回 `[200, 409]`、409 body `code=4010 reason=conflict`；并发 submit-for-review 返回 `[200, 409]`、409 body `code=4010 reason=invalid_state state=awaiting_confirm`；无 500，`passed=true`。
+  - 产物：`artifacts/raw/audit-fix/real-smoke-summary.json`、`p8-smoke-summary.json`、`real-smoke-console.log`、`p8-smoke-console.log` 及两脚本；公开 `artifacts/manifests|results|traces` 0 改动。
+- **验证性质区分**：上述 171 TS + 131 Python 为本地单元/集成测试（含真实临时 uvicorn 与 fake pi）；两个模型 run 为真实 pi 1.11.0 + DeepSeek API 端到端 smoke；P8 smoke 为真实双 uvicorn + SQLite。
+
+### 5. 遗留与下一步
+
+- P8 自动提交评审仍发生在 `agent_settled`（按既有契约为扩展接线设计）；生产 `/dev/tty` 真人 confirm CLI 仍延期，测试/烟雾用依赖注入 provider / 内部服务。
+- P7 知识层（RAG/向量检索）仍未实现（N/A）；证据三层校验仍只证明位置/内容匹配，不证明语义支撑，未做“校验失败回馈 Agent 重新取证”回路。
+- P1-off 危险基线/P1 安全消融（需真容器/VM）、P5 多模型对比、P6 只读页面仍按非目标/延期处理。
+- 已提交的 v1 评测产物（manifest/results/traces）按纪律未改；README 仅括注其产生 commit `2c0795d`（截断修正前），修复后的 v2 重跑与数字更新留待后续批次。
+- 已知保守边界：grep 目录深度 >4 或 >2000 项、或含敏感文件且未给安全 glob 会 L4 fail-closed（需缩小目录/更具体 glob）；`log_search` 正则只匹配每行前 2000 字符（literal 匹配整行，均已写入 contracts §4.1）；结构化截断优先保留顶层 `evidenceRefs`，可能减少保留的 `anomalies` 个数；`secret.log` 等名称仍按既有敏感黑名单判 `sensitive_file`。
+
+### 6. 后续修正
+
+**主审复跑补抓并修复（独立复核发现的并发 flake）**：独立只读复跑 `test_tasks.py` 时，ZCode 汇报通过的 `test_concurrent_create_same_task_id_different_run_id_returns_one_conflict` 与 `test_concurrent_submit_for_review_allows_only_one_success` 在本地复跑失败（连续 8 次并发子集压测中约 6 次失败），报错为 `sqlite3.OperationalError: attempt to write a readonly database`，抛在 `db.py` `BEGIN IMMEDIATE`。
+- **根因**：SQLite WAL 模式下的 `SQLITE_READONLY_SNAPSHOT`——`_connect()` 原先每次新建连接都执行 `PRAGMA journal_mode=WAL`（且返回的 cursor 未关闭），这会提前建立 WAL 读快照/游标；当另一实例并发提交并触发 checkpoint/清理 WAL 后，本连接再执行 `BEGIN IMMEDIATE` 试图升级旧快照，SQLite 直接报 `attempt to write a readonly database`（此类错误不走普通 `SQLITE_BUSY` 等待重试）。
+- **修法（`tools/diag_service/app/db.py`）**：`PRAGMA journal_mode=WAL` 移到 `_PARSE_SCHEMA` / `_TASK_SCHEMA` 初始化脚本里只在建表初始化执行一次；`_connect()` 只执行连接级 `busy_timeout` 与 `synchronous` 且立即关闭 cursor；`immediate_transaction()` 对 `BEGIN IMMEDIATE` 阶段的 `readonly`/`locked`/`busy` 类 `OperationalError` 增加最多 6 次、递增间隔（20ms 起步）的**新连接重试**，业务体异常仍原样 ROLLBACK 抛出。
+- **验证**：连续 **20 轮** `pytest test_tasks.py -k concurrent` 压测 **0 失败**（修复前同压测大面积复现）；全量 Python pytest `131 passed`、TS vitest `171 passed`、tsc 0、根 `npm run check` exit `0`。v1 公开评测产物仍 0 改动。

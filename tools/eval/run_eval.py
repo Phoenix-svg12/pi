@@ -317,6 +317,7 @@ def run_experiment(
                 total_timeout_ms=total_timeout_ms,
                 keep_workdirs=keep_workdirs,
                 shell_verified=True,
+                git_bash_path=resolved_git_bash,
                 service_start_timeout_s=service_start_timeout_s,
                 service_start_attempts=service_start_attempts,
                 service_command_factory=service_command_factory,

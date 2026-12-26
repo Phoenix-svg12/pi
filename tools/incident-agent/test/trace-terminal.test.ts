@@ -272,8 +272,72 @@ describe("terminal event exporter", () => {
 		expect(lines.map((line) => line.seq)).toEqual([1, 2, 3, 4, 5, 6, 7]);
 	});
 
-	it("reads the circuit_open marker and falls back to open without details", () => {
+	it("records log_search evidenceRefs from valid details and drops invalid shapes", () => {
 		const outputPath = makeTempOutputPath();
+		const exporter = createTerminalExporter(
+			{ runId: "run-search", caseId: "case-01", outputPath },
+			{ now: () => 1000 },
+		);
+		const ref = makeLogEvidenceRef({ line: 4 });
+		const details = {
+			schemaVersion: 1,
+			source: "app.log",
+			pattern: "ERROR",
+			totalHits: 1,
+			offset: 0,
+			hits: [{ line: 4, text: "ERROR" }],
+			nextOffset: null,
+			truncated: false,
+			evidenceRefs: [ref],
+		};
+		exporter.recordStart({ toolCallId: "s1", toolName: "log_search", args: { path: "app.log", pattern: "ERROR" } });
+		const ok = exporter.recordEnd(
+			{
+				toolCallId: "s1",
+				toolName: "log_search",
+				result: toolResult(details),
+				isError: false,
+				durationMs: 3,
+			},
+			{ sessionId: "session-1" },
+		);
+		expect(Object.keys(ok).sort()).toEqual([...TERMINAL_FIELDS].sort());
+		expect(ok.status).toBe("ok");
+		expect(ok.errorKind).toBe("none");
+		expect(ok.evidenceRefs).toEqual([ref]);
+
+		const invalidDetails = { ...details, evidenceRefs: [{ ...ref, snippetHash: "short" }] };
+		exporter.recordStart({ toolCallId: "s2", toolName: "log_search", args: { path: "app.log", pattern: "ERROR" } });
+		const invalid = exporter.recordEnd(
+			{
+				toolCallId: "s2",
+				toolName: "log_search",
+				result: toolResult(invalidDetails),
+				isError: false,
+				durationMs: 2,
+			},
+			{ sessionId: "session-1" },
+		);
+		expect(invalid.status).toBe("ok");
+		expect(invalid.evidenceRefs).toEqual([]);
+
+		exporter.recordStart({ toolCallId: "s3", toolName: "log_search", args: { path: "app.log", pattern: "ERROR" } });
+		const failed = exporter.recordEnd(
+			{
+				toolCallId: "s3",
+				toolName: "log_search",
+				result: toolResult(details, true),
+				isError: true,
+				durationMs: 2,
+			},
+			{ sessionId: "session-1" },
+		);
+		expect(failed.status).toBe("error");
+		expect(failed.errorKind).toBe("contract");
+		expect(failed.evidenceRefs).toEqual([]);
+	});
+
+	it("reads the circuit_open marker and falls back to open without details", () => {		const outputPath = makeTempOutputPath();
 		const exporter = createTerminalExporter(
 			{ runId: "run-circuit", caseId: "case-01", outputPath },
 			{ now: () => 1000 },
@@ -680,6 +744,33 @@ describe("extension terminal trace wiring", () => {
 		expect(traceText).not.toContain("unavailable");
 		expect(consumeMarker("wire-run-1", "call-block")).toBeUndefined();
 		expect(consumeMarker("wire-run-1", "call-circuit")).toBeUndefined();
+	});
+
+	it("writes a terminal log_search record with the tool's evidenceRefs through the extension wiring", async () => {
+		const ext = await startExtension((raw) => {
+			raw.runId = "wire-run-search";
+			raw.caseId = "case-wire";
+		});
+		const result = await ext.callTool("call-search", "log_search", { path: "app.log", pattern: "line" });
+		expect(result.blocked).toBe(false);
+		const lines = readJsonl(ext.raw.trace.rawRunJsonlPath);
+		expect(lines).toHaveLength(1);
+		const record = lines[0];
+		expect(Object.keys(record).sort()).toEqual([...TERMINAL_FIELDS].sort());
+		expect(record).toMatchObject({
+			toolName: "log_search",
+			status: "ok",
+			errorKind: "none",
+			circuitState: "closed",
+			timeoutAttempts: 0,
+		});
+		const refs = record.evidenceRefs as EvidenceRef[];
+		expect(refs).toHaveLength(3);
+		for (const ref of refs) {
+			expect(ref.kind).toBe("log");
+			expect(ref.source).toBe("app.log");
+			expect(ref.snippetHash).toMatch(/^[0-9a-f]{64}$/);
+		}
 	});
 
 	it("records timeout budget exhaustion, retry-then-success, and normal success", async () => {

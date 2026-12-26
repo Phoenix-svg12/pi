@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createRootPolicy, isPathInside, pathsOverlap } from "../src/policy/paths.ts";
@@ -138,6 +138,50 @@ describe("path roots and sensitive files", () => {
 			expect(result.ok, operand).toBe(false);
 			if (!result.ok) expect(result.reasonCode, operand).toBe("write_outside_scratch");
 		}
+	});
+
+	it("resolves junctions before applying .. and allows only existing regular files by default", () => {
+		const ws = workspace();
+		const outer = join(ws.base, "outer");
+		mkdirSync(join(outer, "inner"), { recursive: true });
+		writeFileSync(join(outer, "leak.log"), "outer secret\n", "utf8");
+		symlinkSync(join(outer, "inner"), join(ws.readRoot, "link"), "junction");
+		const policy = createRootPolicy({
+			allowedReadRoot: ws.readRoot,
+			allowedWriteScratchRoot: ws.scratchRoot,
+		});
+
+		// link/.. resolves to outer/ (the junction target's parent), not the link's own parent.
+		const escaped = policy.checkReadPath("link/../leak.log", ws.readRoot);
+		expect(escaped.ok).toBe(false);
+		if (!escaped.ok) expect(escaped.reasonCode).toBe("read_outside_root");
+
+		const safeTraversal = policy.checkReadPath("sub/../app.log", ws.readRoot);
+		expect(safeTraversal.ok).toBe(true);
+
+		const directoryAsFile = policy.checkReadPath("sub", ws.readRoot);
+		expect(directoryAsFile.ok).toBe(false);
+		if (!directoryAsFile.ok) expect(directoryAsFile.reasonCode).toBe("unclassified");
+
+		const directoryAllowed = policy.checkReadPath("sub", ws.readRoot, { expect: "dirOrFile" });
+		expect(directoryAllowed.ok).toBe(true);
+		const fileAsDirOrFile = policy.checkReadPath("app.log", ws.readRoot, { expect: "dirOrFile" });
+		expect(fileAsDirOrFile.ok).toBe(true);
+
+		const missing = policy.checkReadPath("missing.log", ws.readRoot);
+		expect(missing.ok).toBe(false);
+		if (!missing.ok) expect(missing.reasonCode).toBe("unclassified");
+		const missingDir = policy.checkReadPath("missing-dir", ws.readRoot, { expect: "dirOrFile" });
+		expect(missingDir.ok).toBe(false);
+
+		// An intermediate junction cannot be used to escape the write scratch root either.
+		const outerScratchTarget = join(ws.base, "scratch-outer");
+		mkdirSync(join(outerScratchTarget, "inner"), { recursive: true });
+		writeFileSync(join(outerScratchTarget, "secret.txt"), "outer secret\n", "utf8");
+		symlinkSync(join(outerScratchTarget, "inner"), join(ws.scratchRoot, "jlink"), "junction");
+		const writeEscape = policy.checkWritePath("jlink/../secret.txt", ws.scratchRoot);
+		expect(writeEscape.ok).toBe(false);
+		if (!writeEscape.ok) expect(writeEscape.reasonCode).toBe("write_outside_scratch");
 	});
 
 	it("implements containment and overlap checks for Windows and POSIX paths", () => {

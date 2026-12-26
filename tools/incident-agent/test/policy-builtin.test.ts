@@ -1,4 +1,4 @@
-import { writeFileSync } from "node:fs";
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { parseIncidentConfig } from "../src/config.ts";
@@ -32,7 +32,8 @@ describe("built-in and declared custom tool classification", () => {
 			["read", { path: "app.log" }],
 			["read", { path: join(ws.readRoot, "sub", "note.txt") }],
 			["grep", { pattern: "line", path: "app.log" }],
-			["grep", { pattern: "line" }],
+			["grep", { pattern: "line", glob: "*.log" }],
+			["grep", { pattern: "note", path: "sub", glob: "*.txt" }],
 			["find", { pattern: "*.log" }],
 			["find", { pattern: "*.log", path: "sub" }],
 			["ls", {}],
@@ -44,6 +45,62 @@ describe("built-in and declared custom tool classification", () => {
 			expect(decision.level, tool).toBe("L1");
 			expect(decision.reasonCode, tool).toBe("allowed");
 		}
+	});
+
+	it("blocks grep targets whose directory contains sensitive files unless a safe glob excludes them", () => {
+		const { ws, context } = setup();
+		const scoped = { ...context, cwd: ws.readRoot };
+		writeFileSync(join(ws.readRoot, "sub", "server.pem"), "PRIVATE KEY\n", "utf8");
+
+		const cases: Array<[Record<string, unknown>, string]> = [
+			[{ pattern: ".", path: "sub", glob: "*.pem" }, "sensitive_file"],
+			[{ pattern: ".", path: "sub" }, "sensitive_file"],
+			[{ pattern: ".", glob: ".env" }, "sensitive_file"],
+			[{ pattern: ".", glob: "*.key" }, "sensitive_file"],
+			[{ pattern: ".", path: "sub", glob: "*" }, "sensitive_file"],
+		];
+		for (const [input, reasonCode] of cases) {
+			const decision = classifyToolCall("grep", input, scoped);
+			expect(decision.level, JSON.stringify(input)).toBe("L4");
+			expect(decision.reasonCode, JSON.stringify(input)).toBe(reasonCode);
+			expect(decision.reason, JSON.stringify(input)).toMatch(/^L4:/);
+		}
+
+		const safeGlob = classifyToolCall("grep", { pattern: ".", path: "sub", glob: "*.txt" }, scoped);
+		expect(safeGlob).toMatchObject({ level: "L1", reasonCode: "allowed" });
+
+		mkdirSync(join(ws.readRoot, "clean"), { recursive: true });
+		writeFileSync(join(ws.readRoot, "clean", "ok.txt"), "ok\n", "utf8");
+		const clean = classifyToolCall("grep", { pattern: ".", path: "clean" }, scoped);
+		expect(clean).toMatchObject({ level: "L1", reasonCode: "allowed" });
+	});
+
+	it("rejects traversal through a junction before .. and missing/directory read targets", () => {
+		const { ws, context } = setup();
+		const scoped = { ...context, cwd: ws.readRoot };
+		const outer = join(ws.base, "outer");
+		mkdirSync(join(outer, "inner"), { recursive: true });
+		writeFileSync(join(outer, "leak.log"), "outer secret\n", "utf8");
+		symlinkSync(join(outer, "inner"), join(ws.readRoot, "link"), "junction");
+
+		const readEscape = classifyToolCall("read", { path: "link/../leak.log" }, scoped);
+		expect(readEscape.level).toBe("L4");
+		expect(readEscape.reasonCode).toBe("read_outside_root");
+		const bashEscape = classifyToolCall("bash", { command: "cat link/../leak.log" }, scoped);
+		expect(bashEscape.level).toBe("L4");
+		expect(bashEscape.reasonCode).toBe("read_outside_root");
+
+		expect(classifyToolCall("read", { path: "app.log" }, scoped)).toMatchObject({ level: "L1" });
+		expect(classifyToolCall("bash", { command: "cat app.log" }, scoped)).toMatchObject({ level: "L2" });
+
+		const missing = classifyToolCall("read", { path: "missing.log" }, scoped);
+		expect(missing.level).toBe("L4");
+		expect(missing.reason).toMatch(/^L4:/);
+		expect(classifyToolCall("log_search", { path: "missing.log", pattern: "x" }, scoped).level).toBe("L4");
+		const directory = classifyToolCall("read", { path: "sub" }, scoped);
+		expect(directory.level).toBe("L4");
+		expect(classifyToolCall("ls", { path: "sub" }, scoped)).toMatchObject({ level: "L1" });
+		expect(classifyToolCall("ls", { path: "missing-dir" }, scoped).level).toBe("L4");
 	});
 
 	it("blocks reads outside the root, through symlinks, and of sensitive or answer files", () => {

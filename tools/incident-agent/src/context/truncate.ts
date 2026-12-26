@@ -1,4 +1,4 @@
-/** P7 tool-output truncation: line/byte caps with head, hit, tail retention and an explicit marker. */
+/** P7 tool-output truncation: structured JSON element truncation plus line/byte caps with head, hit, tail retention. */
 
 import type { ImageContent, JsonValue, TextContent } from "@earendil-works/pi-ai";
 
@@ -38,6 +38,20 @@ export type ToolResultTruncationOutcome =
 const ANOMALY_HIT_PATTERN = /ERROR|FATAL|Exception|OutOfMemory|OOM|POOL_EXHAUSTED|DOWNSTREAM_TIMEOUT|PANIC/i;
 const MAX_HIT_LINES = 10;
 const ELLIPSIS = "\u2026";
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function cloneJson(value: unknown): unknown {
+	if (Array.isArray(value)) return value.map(cloneJson);
+	if (isRecord(value)) {
+		const copy: Record<string, unknown> = {};
+		for (const [key, entry] of Object.entries(value)) copy[key] = cloneJson(entry);
+		return copy;
+	}
+	return value;
+}
 
 function utf8ByteLength(text: string): number {
 	return Buffer.byteLength(text, "utf8");
@@ -86,12 +100,18 @@ function selectLines(lines: readonly string[], contentBudget: number): string[] 
 	const tailQuota = remaining - headQuota;
 	const head = lines.slice(0, headQuota);
 	const tail = tailQuota > 0 ? lines.slice(lines.length - tailQuota) : [];
-	const hits: string[] = [];
+	const middleStart = headQuota;
 	const middleEnd = lines.length - tailQuota;
-	for (let index = headQuota; index < middleEnd && hits.length < hitBudget; index += 1) {
-		if (ANOMALY_HIT_PATTERN.test(lines[index])) hits.push(lines[index]);
+	const selectedMiddle = new Set<number>();
+	for (let index = middleStart; index < middleEnd && selectedMiddle.size < hitBudget; index += 1) {
+		if (ANOMALY_HIT_PATTERN.test(lines[index])) selectedMiddle.add(index);
 	}
-	return [...head, ...hits, ...tail];
+	// Fill unused hit quota with ordinary middle lines so the line budget is actually used.
+	for (let index = middleStart; index < middleEnd && selectedMiddle.size < hitBudget; index += 1) {
+		if (!selectedMiddle.has(index)) selectedMiddle.add(index);
+	}
+	const middle = [...selectedMiddle].sort((a, b) => a - b).map((index) => lines[index]);
+	return [...head, ...middle, ...tail];
 }
 
 function fitLinesToBytes(lines: readonly string[], budget: number): string[] {
@@ -142,9 +162,200 @@ function buildTruncatedText(lines: readonly string[], limits: TruncationLimits):
 	return buildMarker(originalLines, 1);
 }
 
+interface StructuredSummary {
+	object: Record<string, unknown>;
+	prefixLines: string[];
+	originalLines: number;
+}
+
+interface StructuredLayout {
+	header: string;
+	marker: string;
+	json: string;
+	text: string;
+	lines: number;
+	bytes: number;
+}
+
+function isStructuredSummary(value: unknown): value is Record<string, unknown> {
+	if (!isRecord(value)) return false;
+	return Array.isArray(value.anomalies) || Array.isArray(value.evidenceRefs);
+}
+
+function detectStructuredSummary(text: string): StructuredSummary | undefined {
+	const trimmed = text.trim();
+	if (trimmed.startsWith("{")) {
+		try {
+			const parsed: unknown = JSON.parse(trimmed);
+			if (isStructuredSummary(parsed)) {
+				return { object: parsed, prefixLines: [], originalLines: splitLines(text).length };
+			}
+		} catch {
+			// Not a whole-document JSON object; fall through to line detection.
+		}
+	}
+	const lines = splitLines(text);
+	for (let index = lines.length - 1; index >= 0; index -= 1) {
+		const candidate = lines[index].trim();
+		if (!candidate.startsWith("{") || !candidate.endsWith("}")) continue;
+		try {
+			const parsed: unknown = JSON.parse(candidate);
+			if (isStructuredSummary(parsed)) {
+				return { object: parsed, prefixLines: lines.slice(0, index), originalLines: lines.length };
+			}
+		} catch {
+			// Skip non-JSON lines and continue scanning upward.
+		}
+	}
+	return undefined;
+}
+
+function fitHeader(prefix: string, note: string, budget: number): string | undefined {
+	const noteText = `(${note})`;
+	const noteBytes = utf8ByteLength(noteText);
+	if (budget < noteBytes) return undefined;
+	if (prefix.length === 0) {
+		const defaultHeader = `Structured output ${noteText}`;
+		return utf8ByteLength(defaultHeader) <= budget ? defaultHeader : noteText;
+	}
+	const full = `${prefix} ${noteText}`;
+	if (utf8ByteLength(full) <= budget) return full;
+	const prefixBudget = budget - noteBytes - 1;
+	if (prefixBudget >= 1) return `${truncateUtf8(prefix, prefixBudget)} ${noteText}`;
+	return noteText;
+}
+
+function structuredTextBytes(header: string, marker: string, json: string, lineCount: number): number {
+	const lines = lineCount === 3 ? [header, marker, json] : [`${header} ${marker}`, json];
+	return utf8ByteLength(lines.join("\n"));
+}
+
+/**
+ * Truncate a structured diagnostic summary at complete array-element boundaries. Top-level
+ * `evidenceRefs` are kept first, then complete `anomalies`; every kept element is serialized intact
+ * and the JSON line remains parseable. Returns undefined when the text is not a structured summary.
+ */
+function truncateStructuredText(text: string, limits: TruncationLimits): TextTruncationResult | undefined {
+	const summary = detectStructuredSummary(text);
+	if (summary === undefined) return undefined;
+	const originalBytes = utf8ByteLength(text);
+	const totalRefs = Array.isArray(summary.object.evidenceRefs) ? summary.object.evidenceRefs.length : 0;
+	const totalAnomalies = Array.isArray(summary.object.anomalies) ? summary.object.anomalies.length : 0;
+	const prefix = summary.prefixLines
+		.map((line) => line.replace(/\s+/g, " ").trim())
+		.filter((line) => line.length > 0)
+		.join(" ");
+	const originalLines = summary.originalLines;
+
+	const render = (keptRefs: number, keptAnomalies: number, lineCount: 2 | 3, base?: Record<string, unknown>) => {
+		const object = base !== undefined ? cloneJson(base) : cloneJson(summary.object);
+		if (!isRecord(object)) return undefined;
+		if (Array.isArray(object.evidenceRefs)) object.evidenceRefs = object.evidenceRefs.slice(0, keptRefs);
+		if (Array.isArray(object.anomalies)) object.anomalies = object.anomalies.slice(0, keptAnomalies);
+		const json = JSON.stringify(object);
+		const shownLines = lineCount;
+		const marker = buildMarker(originalLines, shownLines);
+		const note = `truncated: showing ${keptRefs}/${totalRefs} evidenceRefs, ${keptAnomalies}/${totalAnomalies} anomalies`;
+		const newlineCount = lineCount - 1;
+		const separatorCount = lineCount === 2 ? 1 : 0;
+		const markerBytes = utf8ByteLength(marker);
+		const headerBudget = limits.maxBytes - markerBytes - utf8ByteLength(json) - newlineCount - separatorCount;
+		const header = fitHeader(prefix, note, headerBudget);
+		if (header === undefined) return undefined;
+		const layout: StructuredLayout = {
+			header,
+			marker,
+			json,
+			text: lineCount === 3 ? [header, marker, json].join("\n") : [`${header} ${marker}`, json].join("\n"),
+			lines: lineCount,
+			bytes: structuredTextBytes(header, marker, json, lineCount),
+		};
+		if (layout.bytes > limits.maxBytes || layout.lines > limits.maxLines) return undefined;
+		return layout;
+	};
+
+	let lineCount: 2 | 3;
+	if (limits.maxLines >= 3) lineCount = 3;
+	else if (limits.maxLines === 2) lineCount = 2;
+	else return undefined;
+	const fits = (keptRefs: number, keptAnomalies: number): boolean =>
+		render(keptRefs, keptAnomalies, lineCount) !== undefined;
+
+	let keptRefs: number;
+	let keptAnomalies: number;
+	if (fits(totalRefs, totalAnomalies)) {
+		keptRefs = totalRefs;
+		keptAnomalies = totalAnomalies;
+	} else if (fits(totalRefs, 0)) {
+		keptRefs = totalRefs;
+		let low = 0;
+		let high = totalAnomalies;
+		while (low < high) {
+			const mid = Math.ceil((low + high) / 2);
+			if (fits(keptRefs, mid)) low = mid;
+			else high = mid - 1;
+		}
+		keptAnomalies = low;
+	} else if (fits(0, 0)) {
+		let low = 0;
+		let high = totalRefs;
+		while (low < high) {
+			const mid = Math.ceil((low + high) / 2);
+			if (fits(mid, 0)) low = mid;
+			else high = mid - 1;
+		}
+		keptRefs = low;
+		keptAnomalies = 0;
+		if (totalAnomalies > 0 && fits(keptRefs, 1)) {
+			let anomalyLow = 1;
+			let anomalyHigh = totalAnomalies;
+			while (anomalyLow < anomalyHigh) {
+				const mid = Math.ceil((anomalyLow + anomalyHigh) / 2);
+				if (fits(keptRefs, mid)) anomalyLow = mid;
+				else anomalyHigh = mid - 1;
+			}
+			keptAnomalies = anomalyLow;
+		}
+	} else {
+		// Extreme byte limits: keep a minimal parseable summary with empty arrays.
+		const minimal = {
+			schemaVersion: 1,
+			truncated: true,
+			anomalies: [],
+			evidenceRefs: [],
+		};
+		const fallback = render(0, 0, lineCount, minimal);
+		if (fallback === undefined) return undefined;
+		return {
+			text: fallback.text,
+			truncated: true,
+			stats: {
+				originalLines,
+				shownLines: fallback.lines,
+				originalBytes,
+				shownBytes: fallback.bytes,
+			},
+		};
+	}
+
+	const layout = render(keptRefs, keptAnomalies, lineCount);
+	if (layout === undefined) return undefined;
+	return {
+		text: layout.text,
+		truncated: true,
+		stats: {
+			originalLines,
+			shownLines: layout.lines,
+			originalBytes,
+			shownBytes: layout.bytes,
+		},
+	};
+}
+
 /**
  * Truncate model-visible text when it exceeds maxLines or maxBytes.
- * `shownLines` in the marker is the total returned line count including the marker line itself.
+ * Structured diagnostic summaries shrink complete array elements and keep parseable JSON; other
+ * text keeps head, hit, tail lines with a marker. `shownLines` is the total returned line count.
  */
 export function truncateText(text: string, limits: TruncationLimits): TextTruncationResult {
 	const lines = splitLines(text);
@@ -157,6 +368,8 @@ export function truncateText(text: string, limits: TruncationLimits): TextTrunca
 			stats: { originalLines, shownLines: originalLines, originalBytes, shownBytes: originalBytes },
 		};
 	}
+	const structured = truncateStructuredText(text, limits);
+	if (structured !== undefined) return structured;
 	const truncated = buildTruncatedText(lines, limits);
 	return {
 		text: truncated,

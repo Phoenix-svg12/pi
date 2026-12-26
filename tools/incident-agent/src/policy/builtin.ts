@@ -2,7 +2,7 @@
 
 import type { PolicyClassification } from "../types.ts";
 import type { IncidentConfig } from "../types.ts";
-import { createRootPolicy, type RootPolicy } from "./paths.ts";
+import { createRootPolicy, isSensitiveGrepGlob, scanGrepDirectoryForSensitiveFiles, type RootPolicy } from "./paths.ts";
 import { classifyBashCommand } from "./shell.ts";
 
 export interface ToolClassificationContext {
@@ -55,8 +55,12 @@ export function createToolClassificationContext(
 	};
 }
 
-function classifyReadPath(operand: string, context: ToolClassificationContext): PolicyClassification {
-	const check = context.roots.checkReadPath(operand, context.cwd);
+function classifyReadPath(
+	operand: string,
+	context: ToolClassificationContext,
+	expect: "file" | "dirOrFile" = "file",
+): PolicyClassification {
+	const check = context.roots.checkReadPath(operand, context.cwd, { expect });
 	if (!check.ok) return blocked(check.reasonCode, check.reason);
 	return { level: "L1", reasonCode: "allowed" };
 }
@@ -70,7 +74,7 @@ function classifyOptionalReadDirectory(
 		return blocked("unclassified", UNCLASSIFIED_REASON);
 	}
 	const operand = typeof rawPath === "string" && rawPath.length > 0 ? rawPath : ".";
-	return classifyReadPath(operand, context);
+	return classifyReadPath(operand, context, "dirOrFile");
 }
 
 function classifyGrep(record: Record<string, unknown>, context: ToolClassificationContext): PolicyClassification {
@@ -79,8 +83,22 @@ function classifyGrep(record: Record<string, unknown>, context: ToolClassificati
 	if (glob !== undefined) {
 		if (typeof glob !== "string") return blocked("unclassified", UNCLASSIFIED_REASON);
 		if (isEscapingGlob(glob)) return blocked("high_risk", UNCLASSIFIED_REASON);
+		if (isSensitiveGrepGlob(glob)) return blocked("sensitive_file", "L4: sensitive file blocked");
 	}
-	return classifyOptionalReadDirectory(record, context);
+	const rawPath = record.path;
+	if (rawPath !== undefined && typeof rawPath !== "string") {
+		return blocked("unclassified", UNCLASSIFIED_REASON);
+	}
+	const operand = typeof rawPath === "string" && rawPath.length > 0 ? rawPath : ".";
+	const check = context.roots.checkReadPath(operand, context.cwd, { expect: "dirOrFile" });
+	if (!check.ok) return blocked(check.reasonCode, check.reason);
+	if (check.resolution.isDirectory) {
+		const scan = scanGrepDirectoryForSensitiveFiles(check.resolution.realPath, glob);
+		if (!scan.ok) {
+			return blocked(scan.reasonCode ?? "sensitive_file", scan.reason ?? "L4: sensitive file blocked");
+		}
+	}
+	return { level: "L1", reasonCode: "allowed" };
 }
 
 function classifyFind(record: Record<string, unknown>, context: ToolClassificationContext): PolicyClassification {

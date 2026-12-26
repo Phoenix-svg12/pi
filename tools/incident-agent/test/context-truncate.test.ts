@@ -108,6 +108,43 @@ const SAMPLE_REF: EvidenceRef = {
 	excerpt: "OutOfMemoryError",
 };
 
+function makeStructuredSummaryText(): { text: string; evidenceRefs: EvidenceRef[]; anomalies: unknown[] } {
+	const evidenceRefs: EvidenceRef[] = Array.from({ length: 80 }, (_, index) => ({
+		kind: "log",
+		source: "app.log",
+		locator: { line: index + 1 },
+		snippetHash: (index % 16).toString(16).repeat(64).slice(0, 64),
+		excerpt: `2026-12-20T15:00:00.000Z ERROR [gateway-svc] java.lang.OutOfMemoryError line=${index + 1} ${"detail ".repeat(12)}`,
+	}));
+	const anomalies = Array.from({ length: 14 }, (_, index) => ({
+		kind: "log_error_cluster",
+		summary: `ERROR log cluster: ${index + 1} lines ${"context ".repeat(20)}`,
+		windowStart: "2026-12-20T15:00:00.000Z",
+		windowEnd: "2026-12-20T15:05:00.000Z",
+		evidenceRefs: evidenceRefs.slice(index, index + 8),
+	}));
+	const summary = {
+		schemaVersion: 1,
+		tool: "log_parse",
+		source: "app.log",
+		found: true,
+		format: "log",
+		totalLines: 400,
+		recordCount: 400,
+		anomalies,
+		evidenceRefs,
+		service: {
+			status: "ok",
+			errorKind: "none",
+			uncertain: false,
+			timeoutAttempts: 0,
+			circuitState: "closed",
+		},
+	};
+	const text = ["log_parse succeeded (source=app.log, found=true).", JSON.stringify(summary)].join("\n");
+	return { text, evidenceRefs, anomalies };
+}
+
 function parseP7Stderr(writeSpy: ReturnType<typeof vi.spyOn>): Array<Record<string, unknown>> {
 	const records: Array<Record<string, unknown>> = [];
 	for (const call of writeSpy.mock.calls) {
@@ -195,6 +232,80 @@ describe("truncateText", () => {
 		expect(result.text).toContain("[truncated: original 400 lines, shown ");
 	});
 
+	it("fills the line budget with ordinary middle lines when anomaly hits do not use the quota", () => {
+		const lines = Array.from({ length: 61 }, (_, index) => `2026-12-20T15:00:00.000Z INFO ordinary line=${index + 1}`);
+		const result = truncateText(lines.join("\n"), { maxLines: 60, maxBytes: 8192 });
+		expect(result.truncated).toBe(true);
+		expect(result.stats.shownLines).toBe(60);
+		expect(lineCount(result.text)).toBe(60);
+		expect(result.text.split("\n")[59]).toBe("[truncated: original 61 lines, shown 60 lines]");
+	});
+
+	it("truncates a 30KB structured diagnostic summary at element boundaries into parseable JSON", () => {
+		const { text } = makeStructuredSummaryText();
+		expect(Buffer.byteLength(text, "utf8")).toBeGreaterThan(30000);
+		const outcome = truncateToolResult(
+			{ content: [{ type: "text", text }] },
+			{ maxLines: 60, maxBytes: 8192 },
+		);
+		expect(outcome.kind).toBe("truncated");
+		if (outcome.kind !== "truncated") return;
+		const output = outcome.result.content[0];
+		expect(output.type).toBe("text");
+		if (output.type !== "text") return;
+		expect(Buffer.byteLength(output.text, "utf8")).toBeLessThanOrEqual(8192);
+		const outputLines = output.text.split("\n");
+		expect(outputLines.length).toBeLessThanOrEqual(60);
+		expect(output.text).toMatch(/\[truncated: original 2 lines, shown 3 lines\]/);
+		expect(outputLines[0]).toContain("truncated: showing ");
+		expect(outputLines[0]).toContain("evidenceRefs");
+
+		const jsonLine = outputLines.find((line) => line.startsWith("{"));
+		expect(jsonLine).toBeDefined();
+		if (jsonLine === undefined) return;
+		const parsed = JSON.parse(jsonLine) as {
+			anomalies: Array<{ evidenceRefs: EvidenceRef[] }>;
+			evidenceRefs: EvidenceRef[];
+		};
+		expect(parsed.evidenceRefs.length).toBeGreaterThan(0);
+		expect(parsed.evidenceRefs.length).toBeLessThan(80);
+		expect(outputLines[0]).toContain(`showing ${parsed.evidenceRefs.length}/80 evidenceRefs`);
+		for (const ref of parsed.evidenceRefs) {
+			expect(ref.snippetHash).toMatch(/^[0-9a-f]{64}$/);
+			expect(ref.locator.line).toBeGreaterThan(0);
+			expect(ref.kind).toBe("log");
+		}
+		for (const anomaly of parsed.anomalies) {
+			expect(Array.isArray(anomaly.evidenceRefs)).toBe(true);
+			for (const ref of anomaly.evidenceRefs) {
+				expect(ref.snippetHash).toMatch(/^[0-9a-f]{64}$/);
+				expect(ref.locator.line).toBeGreaterThan(0);
+			}
+		}
+		expect(outcome.stats.shownBytes).toBeLessThanOrEqual(8192);
+		expect(outcome.stats.shownLines).toBe(outputLines.length);
+	});
+
+	it("keeps a minimal parseable summary with empty evidenceRefs under extreme byte limits", () => {
+		const { text } = makeStructuredSummaryText();
+		const outcome = truncateToolResult(
+			{ content: [{ type: "text", text }] },
+			{ maxLines: 60, maxBytes: 400 },
+		);
+		expect(outcome.kind).toBe("truncated");
+		if (outcome.kind !== "truncated") return;
+		const output = outcome.result.content[0];
+		if (output.type !== "text") return;
+		expect(Buffer.byteLength(output.text, "utf8")).toBeLessThanOrEqual(400);
+		expect(output.text).toContain("[truncated: original 2 lines, shown ");
+		const jsonLine = output.text.split("\n").find((line) => line.startsWith("{"));
+		expect(jsonLine).toBeDefined();
+		if (jsonLine === undefined) return;
+		const parsed = JSON.parse(jsonLine) as { evidenceRefs: unknown[]; anomalies: unknown[] };
+		expect(parsed.evidenceRefs).toEqual([]);
+		expect(parsed.anomalies).toEqual([]);
+	});
+
 	it("truncateUtf8 keeps whole code points and adds an ellipsis", () => {
 		expect(truncateUtf8("abc", 10)).toBe("abc");
 		expect(truncateUtf8("中文测试", 10)).toBe("中文\u2026");
@@ -225,6 +336,30 @@ describe("truncateToolResult", () => {
 		expect(outcome.result.content[1]).toBe(image);
 		expect(outcome.result.structuredContent).toBe(structuredContent);
 		expect(outcome.stats.shownLines).toBe(lineCount(textBlock.text));
+	});
+
+	it("preserves details.evidenceRefs and structuredContent when truncating structured summary output", async () => {
+		const ext = await startExtension();
+		const { text, evidenceRefs } = makeStructuredSummaryText();
+		const details = { schemaVersion: 1, tool: "log_parse", evidenceRefs };
+		const structuredContent = { preserved: "structured" };
+		const event = {
+			type: "tool_result",
+			toolCallId: "call-structured",
+			toolName: "log_parse",
+			input: {},
+			content: [{ type: "text", text }],
+			structuredContent,
+			details,
+			isError: false,
+		};
+		const hookResult = (await ext.harness.dispatch("tool_result", event, ext.ctx)) as
+			| { content?: Array<{ type: string; text?: string }>; structuredContent?: unknown }
+			| undefined;
+		expect(hookResult?.content?.[0]?.text).toContain("[truncated: original 2 lines, shown ");
+		expect(hookResult?.structuredContent).toBe(structuredContent);
+		expect((details.evidenceRefs as EvidenceRef[]).length).toBe(80);
+		expect(event.content[0].text).not.toContain("[truncated:");
 	});
 
 	it("returns unchanged when below thresholds", () => {

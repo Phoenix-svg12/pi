@@ -449,7 +449,7 @@ describe("report verifier callback", () => {
 		}
 	});
 
-	it("deduplicates repeated message_end delivery for the same report text", async () => {
+	it("rewrites every delivery of identical forged report text and guards only synchronous re-entry", async () => {
 		const { config } = setupConfig();
 		const srv = await startMockServer((_request, response) => {
 			sendJson(response, 200, makeServerResponse(makeReport()));
@@ -458,11 +458,58 @@ describe("report verifier callback", () => {
 			config.diagnostic.baseUrl = srv.url;
 			const verifier = makeVerifier(config);
 			const event = makeEvent([{ type: "text", text: reportText(makeReport()) }]);
-			const first = await verifier.handleMessageEnd(event);
-			const second = await verifier.handleMessageEnd(event);
+			const [first, concurrent] = await Promise.all([
+				verifier.handleMessageEnd(event),
+				verifier.handleMessageEnd(event),
+			]);
 			expect(first).toBeDefined();
-			expect(second).toBeUndefined();
-			expect(srv.requests).toHaveLength(1);
+			expect(concurrent).toBeUndefined();
+			const second = await verifier.handleMessageEnd(event);
+			expect(second).toBeDefined();
+			expect(srv.requests).toHaveLength(2);
+			for (const result of [first, second]) {
+				const parsed = parseSingleReportBlock(textOf(result));
+				const candidate = (parsed.candidates as Array<Record<string, unknown>>)[0];
+				const ref = (candidate.evidenceRefs as Array<Record<string, unknown>>)[0];
+				expect(candidate.confidence).toBe("confirmed");
+				expect(ref.verifiedExcerpt).toBe("real source line");
+				expect(JSON.stringify(parsed)).not.toContain("假的引文");
+			}
+		} finally {
+			await srv.close();
+		}
+	});
+
+	it("is idempotent when the already-cleaned report text is processed again", async () => {
+		const { config } = setupConfig();
+		const srv = await startMockServer((request, response) => {
+			const input = request.json as { report: Record<string, unknown> };
+			const report = JSON.parse(JSON.stringify(input.report)) as Record<string, unknown>;
+			const candidate = (report.candidates as Array<Record<string, unknown>>)[0];
+			candidate.confidence = "confirmed";
+			for (const ref of candidate.evidenceRefs as Array<Record<string, unknown>>) {
+				ref.verifiedExcerpt = "real source line";
+			}
+			sendJson(response, 200, makeServerResponse(report, makeVerification()));
+		});
+		try {
+			config.diagnostic.baseUrl = srv.url;
+			const verifier = makeVerifier(config);
+			const first = await verifier.handleMessageEnd(makeEvent([{ type: "text", text: reportText(makeReport()) }]));
+			const firstText = textOf(first);
+			expect(firstText).toContain("real source line");
+			expect(firstText).not.toContain("假的引文");
+
+			const second = await verifier.handleMessageEnd(makeEvent([{ type: "text", text: firstText }]));
+			expect(parseSingleReportBlock(textOf(second))).toEqual(parseSingleReportBlock(firstText));
+			expect(srv.requests).toHaveLength(2);
+			const secondRequest = srv.requests[1].json as { report: Record<string, unknown> };
+			const secondInputRef = (
+				(secondRequest.report.candidates as Array<Record<string, unknown>>)[0].evidenceRefs as Array<
+					Record<string, unknown>
+				>
+			)[0];
+			expect(secondInputRef.verifiedExcerpt).toBe("real source line");
 		} finally {
 			await srv.close();
 		}

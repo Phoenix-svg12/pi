@@ -495,3 +495,31 @@ def test_rewrite_report_preserves_top_level_and_candidate_order() -> None:
 
 def test_allowed_case_sources_is_exact_whitelist() -> None:
     assert ALLOWED_CASE_SOURCES == {"app.log", "metrics.jsonl", "changes.jsonl"}
+
+
+def test_rewrite_report_is_idempotent_for_cleaned_report() -> None:
+    """A cleaned report rewritten again must keep the same labels, excerpts, and verification."""
+    report = _report(
+        [
+            _candidate(
+                [
+                    {**_log_ref(CASE_ROOT), "verifiedExcerpt": "forged model excerpt"},
+                    {**_metric_ref(CASE_ROOT), "verifiedExcerpt": "forged metric excerpt"},
+                ],
+                confidence="confirmed",
+            ),
+            _candidate([], confidence="bogus", module="m2", cause_code="C2"),
+        ]
+    )
+    first = rewrite_report(report, enabled=True, allowed_root=CASE_ROOT)
+    second = rewrite_report(first["report"], enabled=True, allowed_root=CASE_ROOT)
+    assert second["report"] == first["report"]
+    assert second["verification"] == first["verification"]
+    assert "forged" not in json.dumps(second["report"])
+    assert second["report"]["candidates"][0]["confidence"] == "confirmed"
+    assert second["report"]["candidates"][1]["confidence"] == "speculative"
+
+    off_first = rewrite_report(report, enabled=False, allowed_root=CASE_ROOT)
+    off_second = rewrite_report(off_first["report"], enabled=False, allowed_root=CASE_ROOT)
+    assert off_second["report"] == off_first["report"]
+    assert off_second["verification"] == off_first["verification"]

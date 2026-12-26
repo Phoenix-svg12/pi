@@ -235,6 +235,7 @@ def _options(
         "api_key": FAKE_KEY,
         "python_exe": Path(sys.executable),
         "keep_workdirs": keep_workdirs,
+        "git_bash_path": str(fakes["service"]),
         "service_command_factory": _service_factory(fakes["service"]),
         "service_cwd": tmp_path,
         "poll_interval_s": 0.05,
@@ -307,6 +308,7 @@ def test_run_once_isolation_config_env_and_secrets(
     copied_hashes = manifest.compute_input_file_sha256(case_dir)
     assert copied_hashes == source_hashes
     assert {item.name for item in case_dir.iterdir()} == {"app.log", "metrics.jsonl", "changes.jsonl"}
+    assert not (case_dir / ".pi").exists()
 
     config_path = Path(outcome.config_path)
     assert config_path.is_file()
@@ -354,6 +356,13 @@ def test_run_once_isolation_config_env_and_secrets(
     sessions_value = argv[argv.index("--session-dir") + 1]
     assert Path(sessions_value) == Path(outcome.sessions_dir)
     assert not Path(sessions_value).resolve().is_relative_to(case_dir.resolve())
+    assert "--agent-dir" in argv
+    agent_dir = Path(argv[argv.index("--agent-dir") + 1])
+    assert agent_dir == Path(outcome.run_dir) / "agent"
+    assert not agent_dir.resolve().is_relative_to(case_dir.resolve())
+    settings = json.loads((agent_dir / "settings.json").read_text(encoding="utf-8"))
+    assert settings == {"shellPath": str(Path(fakes["service"]).resolve())}
+    assert not (case_dir / ".pi").exists()
 
     info = json.loads(service_info.read_text(encoding="utf-8"))
     assert info["has_api_key"] is False
@@ -371,6 +380,38 @@ def test_run_once_isolation_config_env_and_secrets(
         assert FAKE_KEY not in text, path_str
         assert outcome.case_token not in text, path_str
         assert FAKE_ANSWER_DIR not in text, path_str
+
+
+def test_case_input_with_pi_settings_directory_is_rejected(tmp_path: Path) -> None:
+    fixtures_root = _make_fixtures(tmp_path, "case-with-pi")
+    pi_dir = fixtures_root / "case-with-pi" / ".pi"
+    pi_dir.mkdir()
+    (pi_dir / "settings.json").write_text(json.dumps({"shellPath": "C:/other/bash.exe"}), encoding="utf-8")
+    destination = tmp_path / "copy"
+    with pytest.raises(RuntimeError, match="must not contain a \\.pi"):
+        runner.copy_case_inputs(fixtures_root / "case-with-pi", destination)
+
+
+def test_unverified_shell_does_not_write_agent_shell_path(
+    tmp_path: Path, fakes: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FAKE_PI_MODE", "normal")
+    monkeypatch.setenv("FAKE_PI_CASE_ID", "case-test")
+    outcome = runner.run_once(
+        _options(
+            tmp_path,
+            fakes,
+            run_id="run-shell-unverified",
+            keep_workdirs=True,
+            shell_verified=False,
+            git_bash_path=None,
+        )
+    )
+    config = json.loads(Path(outcome.config_path).read_text(encoding="utf-8"))
+    assert config["shell"] == {"dialect": "git-bash", "verified": False}
+    agent_dir = Path(outcome.run_dir) / "agent"
+    assert agent_dir.is_dir()
+    assert not (agent_dir / "settings.json").exists()
 
 
 def test_run_once_non_json_stdout_lines_are_counted_and_kept(

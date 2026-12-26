@@ -1,8 +1,9 @@
-/** P7 log_search tool: root-checked line search with 100-hit cap, total hits, and offset pagination; plus grep limit clamping. */
+/** P7 log_search tool: streaming root-checked line search with 100-hit cap, total hits, and offset pagination; plus grep limit clamping. */
 
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { createReadStream } from "node:fs";
 import { relative } from "node:path";
+import { createInterface } from "node:readline";
 import type { AgentToolResult, ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { createRootPolicy } from "../policy/paths.ts";
@@ -46,6 +47,9 @@ const MAX_LIMIT = 100;
 const MAX_HIT_TEXT_CHARS = 500;
 const MAX_CONTENT_TEXT_CHARS = 120;
 const MAX_EXCERPT_CHARS = 80;
+const MAX_PATTERN_CHARS = 128;
+const MAX_REGEX_INPUT_CHARS = 2000;
+const BASELINE_MAX_COLLECTED_HITS = 5000;
 
 const LOG_SEARCH_PARAMETERS = Type.Object(
 	{
@@ -54,7 +58,7 @@ const LOG_SEARCH_PARAMETERS = Type.Object(
 			minLength: 1,
 		}),
 		pattern: Type.String({
-			description: "Search pattern (regular expression unless literal is true)",
+			description: "Search pattern (regular expression unless literal is true; max 128 characters)",
 			minLength: 1,
 		}),
 		limit: Type.Optional(
@@ -83,16 +87,6 @@ function truncateChars(text: string, maxChars: number): string {
 	if (chars.length <= maxChars) return text;
 	if (maxChars <= 1) return chars.slice(0, maxChars).join("");
 	return `${chars.slice(0, maxChars - 1).join("")}\u2026`;
-}
-
-// UTF-8 read, CRLF/CR normalized to LF, lines split on LF; a terminating newline adds no line.
-// Matches tools/diag_service/app/source.py so line numbers and snippetHash agree with P3a/P2.
-function normalizeSourceLines(text: string): string[] {
-	if (text.length === 0) return [];
-	const normalized = text.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
-	const lines = normalized.split("\n");
-	if (lines[lines.length - 1] === "") lines.pop();
-	return lines;
 }
 
 function normalizeErrorSource(rawPath: string): string {
@@ -152,9 +146,9 @@ export function registerLogSearchTool(pi: ExtensionAPI, options: LogSearchOption
 		name: "log_search",
 		label: "Log Search",
 		description:
-			"Search a case file line by line inside allowedReadRoot with a regex or literal pattern and paginated hits (default and maximum 100 hits when P7 is enabled). Returns matching line numbers, total hits, next offset, and verifiable evidence references.",
+			"Search a case file line by line inside allowedReadRoot with a regex or literal pattern and paginated hits (default and maximum 100 hits when P7 is enabled). Returns matching lines with full lowercase sha256 hashes, total hits, next offset, and verifiable evidence references.",
 		parameters: LOG_SEARCH_PARAMETERS,
-		async execute(_toolCallId, params) {
+		async execute(_toolCallId, params, signal) {
 			const runtime = options.getRuntime();
 			if (runtime === undefined) {
 				return failureResult(
@@ -166,6 +160,13 @@ export function registerLogSearchTool(pi: ExtensionAPI, options: LogSearchOption
 			const config = runtime.config;
 			const p7Enabled = config.features.P7_ENABLED;
 			const errorSource = normalizeErrorSource(params.path);
+			if (params.pattern.length > MAX_PATTERN_CHARS) {
+				return failureResult(
+					errorSource,
+					params.pattern,
+					`log_search failed: pattern is too long (max ${MAX_PATTERN_CHARS} characters)`,
+				);
+			}
 			const policy = createRootPolicy({
 				allowedReadRoot: config.allowedReadRoot,
 				allowedWriteScratchRoot: config.allowedWriteScratchRoot,
@@ -181,13 +182,6 @@ export function registerLogSearchTool(pi: ExtensionAPI, options: LogSearchOption
 			if (source.length === 0 || source.startsWith("../") || source === "..") {
 				return failureResult(errorSource, params.pattern, "log_search failed: path is outside allowedReadRoot");
 			}
-			let raw: string;
-			try {
-				raw = readFileSync(check.resolution.realPath, "utf8");
-			} catch {
-				return failureResult(source, params.pattern, "log_search failed: cannot read source file");
-			}
-			const lines = normalizeSourceLines(raw);
 
 			let matchesLine: (line: string) => boolean;
 			if (params.literal === true) {
@@ -209,14 +203,10 @@ export function registerLogSearchTool(pi: ExtensionAPI, options: LogSearchOption
 						"log_search failed: invalid regular expression; pass literal: true to search as a plain string",
 					);
 				}
-				matchesLine = (line) => regex.test(line);
+				// Bound regex work per line so a pathological pattern cannot scan unbounded text.
+				matchesLine = (line) =>
+					regex.test(line.length > MAX_REGEX_INPUT_CHARS ? line.slice(0, MAX_REGEX_INPUT_CHARS) : line);
 			}
-
-			const matched: Array<{ line: number; text: string }> = [];
-			for (let index = 0; index < lines.length; index += 1) {
-				if (matchesLine(lines[index])) matched.push({ line: index + 1, text: lines[index] });
-			}
-			const totalHits = matched.length;
 
 			// Schema-checked numeric params: non-integer or negative offsets start at 0; invalid limits
 			// are clamped into [1, 100] under P7.
@@ -230,12 +220,51 @@ export function registerLogSearchTool(pi: ExtensionAPI, options: LogSearchOption
 				const base = requestedLimit === undefined ? DEFAULT_LIMIT : requestedLimit;
 				limit = Math.min(Math.max(base, 1), MAX_LIMIT);
 			} else {
-				// Baseline (P7_ENABLED=false): no 100-hit cap or pagination metadata requirement. An omitted
-				// limit returns every hit; an explicit positive limit is honored as given. nextOffset stays
-				// null and truncated stays false.
-				limit = requestedLimit !== undefined && requestedLimit >= 1 ? requestedLimit : Math.max(totalHits, 0);
+				// Baseline (P7_ENABLED=false): no 100-hit cap or pagination metadata requirement. Omitted
+				// limits collect up to the safe baseline cap; totalHits still counts the whole file.
+				const base = requestedLimit !== undefined && requestedLimit >= 1 ? requestedLimit : BASELINE_MAX_COLLECTED_HITS;
+				limit = Math.min(base, BASELINE_MAX_COLLECTED_HITS);
 			}
-			const page = matched.slice(offset, offset + limit);
+
+			if (signal?.aborted) {
+				return failureResult(source, params.pattern, "log_search cancelled: aborted");
+			}
+			const page: Array<{ line: number; text: string }> = [];
+			let totalHits = 0;
+			const stream = createReadStream(check.resolution.realPath, { encoding: "utf8" });
+			const reader = createInterface({ input: stream, crlfDelay: Infinity });
+			const onAbort = () => {
+				reader.close();
+				stream.destroy();
+			};
+			if (signal) signal.addEventListener("abort", onAbort, { once: true });
+			try {
+				let sourceLine = 0;
+				let hitIndex = 0;
+				for await (const line of reader) {
+					if (signal?.aborted) {
+						return failureResult(source, params.pattern, "log_search cancelled: aborted");
+					}
+					sourceLine += 1;
+					if (!matchesLine(line)) continue;
+					const currentHitIndex = hitIndex;
+					hitIndex += 1;
+					totalHits += 1;
+					if (currentHitIndex >= offset && page.length < limit) {
+						page.push({ line: sourceLine, text: line });
+					}
+				}
+			} catch {
+				if (signal?.aborted) {
+					return failureResult(source, params.pattern, "log_search cancelled: aborted");
+				}
+				return failureResult(source, params.pattern, "log_search failed: cannot read source file");
+			} finally {
+				if (signal) signal.removeEventListener("abort", onAbort);
+				reader.close();
+				stream.destroy();
+			}
+
 			const nextOffset = p7Enabled && offset + limit < totalHits ? offset + limit : null;
 			const truncated = nextOffset !== null;
 
@@ -265,9 +294,12 @@ export function registerLogSearchTool(pi: ExtensionAPI, options: LogSearchOption
 			const header = `Found ${totalHits} hits (showing ${range}, offset=${offset}, limit=${limit}, nextOffset=${nextOffset === null ? "null" : nextOffset}, truncated=${truncated}):`;
 			const contentLines = [
 				header,
+				...(p7Enabled
+					? []
+					: [`note: P7 disabled; baseline collects at most ${BASELINE_MAX_COLLECTED_HITS} hits (totalHits counts all hits)`]),
 				...page.map(
 					(hit, index) =>
-						`L${hit.line}: ${truncateChars(hit.text, MAX_CONTENT_TEXT_CHARS)} [sha256=${evidenceRefs[index].snippetHash}]`,
+						`L${hit.line} sha256=${evidenceRefs[index].snippetHash} ${truncateChars(hit.text, MAX_CONTENT_TEXT_CHARS)}`,
 				),
 			];
 			return {

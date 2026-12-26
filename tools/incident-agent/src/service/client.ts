@@ -43,17 +43,21 @@ export interface DiagnosticClientOptions {
 	now?: () => number;
 }
 
-// ECONNRESET/EPIPE happen when the service is stopped while a keep-alive socket is pooled
-// (observed on Windows/undici); retrying once opens a fresh connection and reports conn_refused.
-const CONNECTION_FAILURE_CODES = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "ECONNRESET", "EPIPE"]);
+// Connection failures that happen before the request reaches the service can be retried even
+// without an idempotency key. Socket resets happen after a connection was established, so the
+// request may already have reached the service and may only be retried with a key.
+const PRE_CONNECT_CODES = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN"]);
+const SOCKET_RESET_CODES = new Set(["ECONNRESET", "EPIPE"]);
 const MAX_RETRIES_CAP = 1;
 
 type AttemptOutcome =
 	| { kind: "ok"; payload: DiagnosticPayload }
 	| { kind: "http_error"; status: number; errorKind: DiagnosticErrorKind; message: string }
 	| { kind: "http_5xx"; status: number; message: string }
-	| { kind: "invalid_response"; message: string }
+	| { kind: "invalid_json_response"; message: string }
+	| { kind: "schema_mismatch"; message: string }
 	| { kind: "conn_refused"; message: string }
+	| { kind: "conn_reset"; message: string }
 	| { kind: "timeout"; message: string }
 	| { kind: "external_abort"; message: string }
 	| { kind: "transport_error"; message: string };
@@ -290,13 +294,16 @@ class CircuitBreaker {
 		const now = this.now();
 		if (probe) {
 			this.probeInFlight = false;
-			this.failures = [];
 			if (verdict === "success") {
 				this.status = "closed";
-			} else {
+				this.failures = [];
+			} else if (verdict === "failure") {
 				this.status = "open";
 				this.openedAt = now;
+				this.failures = [];
 			}
+			// A neutral probe result (for example HTTP 401 or a schema mismatch) leaves the breaker
+			// half-open and releases the probe slot so a later call can probe again.
 			return;
 		}
 		if (verdict === "failure") {
@@ -316,6 +323,7 @@ class CircuitBreaker {
 			this.status = "closed";
 			this.failures = [];
 		}
+		// Neutral verdicts in closed state neither count as failures nor clear earlier failure counts.
 	}
 
 	currentState(): CircuitState {
@@ -324,13 +332,16 @@ class CircuitBreaker {
 }
 
 function circuitVerdict(outcome: AttemptOutcome): CircuitVerdict {
-	if (outcome.kind === "conn_refused" || outcome.kind === "timeout" || outcome.kind === "http_5xx") {
+	if (outcome.kind === "ok") return "success";
+	if (
+		outcome.kind === "conn_refused" ||
+		outcome.kind === "conn_reset" ||
+		outcome.kind === "timeout" ||
+		outcome.kind === "http_5xx"
+	) {
 		return "failure";
 	}
-	if (outcome.kind === "external_abort" || outcome.kind === "transport_error") {
-		return "neutral";
-	}
-	return "success";
+	return "neutral";
 }
 
 function failureService(
@@ -343,13 +354,16 @@ function failureService(
 		case "timeout":
 			return { ...base, status: "timeout", errorKind: "timeout", uncertain: true };
 		case "conn_refused":
+		case "conn_reset":
 			return { ...base, status: "error", errorKind: "conn_refused", uncertain: true };
 		case "http_5xx":
 			return { ...base, status: "error", errorKind: "contract", uncertain: true };
 		case "http_error":
 			return { ...base, status: "error", errorKind: outcome.errorKind, uncertain: false };
-		case "invalid_response":
+		case "invalid_json_response":
 			return { ...base, status: "error", errorKind: "invalid_json", uncertain: false };
+		case "schema_mismatch":
+			return { ...base, status: "error", errorKind: "contract", uncertain: false };
 		case "external_abort":
 			return { ...base, status: "error", errorKind: "contract", uncertain: false };
 		case "transport_error":
@@ -412,12 +426,12 @@ export function createDiagnosticClient(
 			try {
 				parsed = JSON.parse(rawText);
 			} catch {
-				return { kind: "invalid_response", message: "diagnostic service returned invalid JSON" };
+				return { kind: "invalid_json_response", message: "diagnostic service returned invalid JSON" };
 			}
 			const validated = validatePayload(endpoint, parsed);
 			if (!validated.ok) {
 				return {
-					kind: "invalid_response",
+					kind: "schema_mismatch",
 					message: `diagnostic service response contract mismatch: ${validated.reason}`,
 				};
 			}
@@ -430,8 +444,11 @@ export function createDiagnosticClient(
 				return { kind: "timeout", message: `diagnostic request timed out after ${config.timeoutMs}ms` };
 			}
 			const codes = collectErrorCodes(error);
-			if (codes.some((code) => CONNECTION_FAILURE_CODES.has(code))) {
-				return { kind: "conn_refused", message: "diagnostic service connection refused or connection closed" };
+			if (codes.some((code) => PRE_CONNECT_CODES.has(code))) {
+				return { kind: "conn_refused", message: "diagnostic service connection refused" };
+			}
+			if (codes.some((code) => SOCKET_RESET_CODES.has(code))) {
+				return { kind: "conn_reset", message: "diagnostic service connection reset" };
 			}
 			return { kind: "transport_error", message: `diagnostic transport error: ${errorName(error)}` };
 		} finally {
@@ -472,11 +489,19 @@ export function createDiagnosticClient(
 				attempts += 1;
 				outcome = await sendAttempt(url, wireBody, endpoint, externalSignal);
 				if (outcome.kind === "timeout") timeoutAttempts += 1;
-				if (outcome.kind === "ok" || outcome.kind === "http_error" || outcome.kind === "invalid_response") break;
+				if (
+					outcome.kind === "ok" ||
+					outcome.kind === "http_error" ||
+					outcome.kind === "invalid_json_response" ||
+					outcome.kind === "schema_mismatch"
+				) {
+					break;
+				}
 				if (outcome.kind === "external_abort" || outcome.kind === "transport_error") break;
 				const retryable =
 					outcome.kind === "conn_refused" ||
-					(hasKey && (outcome.kind === "timeout" || outcome.kind === "http_5xx"));
+					(hasKey &&
+						(outcome.kind === "timeout" || outcome.kind === "http_5xx" || outcome.kind === "conn_reset"));
 				if (!retryable) break;
 				if (attempts > maxRetries) break;
 			}

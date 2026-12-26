@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import sqlite3
 import time
 import uuid
 from collections.abc import Callable, Mapping
@@ -194,7 +195,7 @@ class TaskService:
             if value is not None and (not isinstance(value, str) or not value):
                 raise _invalid_request(f"{name} must be a non-empty string")
         now = self._clock()
-        with db.locked_connection() as connection:
+        with db.immediate_transaction() as connection:
             existing = connection.execute("SELECT * FROM tasks WHERE runId = ?", (run_id,)).fetchone()
             if existing is not None:
                 metadata_conflict = (
@@ -224,47 +225,82 @@ class TaskService:
                         "taskId already exists for another runId",
                         reason="conflict",
                     )
-            connection.execute(
-                """
-                INSERT INTO tasks (taskId, runId, caseId, state, sessionId, sessionFile, createdAt, updatedAt)
-                VALUES (?, ?, ?, 'running', ?, ?, ?, ?)
-                """,
-                (new_task_id, run_id, case_id, session_id, session_file, now, now),
-            )
+            try:
+                connection.execute(
+                    """
+                    INSERT INTO tasks (taskId, runId, caseId, state, sessionId, sessionFile, createdAt, updatedAt)
+                    VALUES (?, ?, ?, 'running', ?, ?, ?, ?)
+                    """,
+                    (new_task_id, run_id, case_id, session_id, session_file, now, now),
+                )
+            except sqlite3.IntegrityError as exc:
+                existing_run = connection.execute(
+                    "SELECT * FROM tasks WHERE runId = ?", (run_id,)
+                ).fetchone()
+                if existing_run is not None:
+                    metadata_conflict = (
+                        existing_run["caseId"] != case_id
+                        or (task_id is not None and existing_run["taskId"] != task_id)
+                        or (session_id is not None and existing_run["sessionId"] != session_id)
+                        or (session_file is not None and existing_run["sessionFile"] != session_file)
+                    )
+                    if not metadata_conflict:
+                        return _row_to_task(existing_run)
+                    raise TaskError(
+                        409,
+                        4010,
+                        "task metadata conflicts with existing runId",
+                        reason="conflict",
+                        state=str(existing_run["state"]),
+                    ) from exc
+                raise TaskError(
+                    409,
+                    4010,
+                    "taskId already exists for another runId",
+                    reason="conflict",
+                ) from exc
             row = connection.execute("SELECT * FROM tasks WHERE taskId = ?", (new_task_id,)).fetchone()
-        return _row_to_task(row)
+            if row is None:
+                raise RuntimeError("task row was not created")
+            return _row_to_task(row)
 
     def transition_task(self, task_id: str, next_state: str) -> dict[str, object]:
         """Generic transition helper: only running -> failed/interrupted; never reaches completed."""
         db = self._enabled_db()
+        if not isinstance(task_id, str) or not task_id:
+            raise _invalid_request("taskId must be a non-empty string")
         if not isinstance(next_state, str) or next_state not in TASK_STATES:
             raise _invalid_request("nextState must be one of the five task states")
-        task = self.get_task(task_id)
-        current = str(task["state"])
-        if next_state == "completed":
-            raise _invalid_state(current, "completed is reachable only through confirmCompletion")
-        if current == "completed":
-            raise _invalid_state(current, "completed tasks are terminal and cannot transition")
-        if (current, next_state) not in GENERIC_TRANSITIONS:
-            raise _invalid_state(
-                current,
-                f"transition {current} -> {next_state} requires a protected entry point",
-            )
-        now = self._clock()
-        with db.locked_connection() as connection:
-            row = connection.execute("SELECT state FROM tasks WHERE taskId = ?", (task_id,)).fetchone()
+        with db.immediate_transaction() as connection:
+            row = connection.execute("SELECT * FROM tasks WHERE taskId = ?", (task_id,)).fetchone()
             if row is None:
                 raise _not_found_error()
-            if row["state"] != current:
+            current = str(row["state"])
+            if next_state == "completed":
+                raise _invalid_state(current, "completed is reachable only through confirmCompletion")
+            if current == "completed":
+                raise _invalid_state(current, "completed tasks are terminal and cannot transition")
+            if (current, next_state) not in GENERIC_TRANSITIONS:
                 raise _invalid_state(
-                    row["state"],
-                    f"transition {row['state']} -> {next_state} requires a protected entry point",
+                    current,
+                    f"transition {current} -> {next_state} requires a protected entry point",
                 )
-            connection.execute(
-                "UPDATE tasks SET state = ?, updatedAt = ? WHERE taskId = ?",
-                (next_state, now, task_id),
+            now = self._clock()
+            cursor = connection.execute(
+                "UPDATE tasks SET state = ?, updatedAt = ? WHERE taskId = ? AND state = ?",
+                (next_state, now, task_id, current),
             )
-        return self.get_task(task_id)
+            if cursor.rowcount != 1:
+                latest = connection.execute("SELECT state FROM tasks WHERE taskId = ?", (task_id,)).fetchone()
+                state = str(latest["state"]) if latest is not None else current
+                raise _invalid_state(
+                    state,
+                    f"transition {state} -> {next_state} was superseded by a concurrent state change",
+                )
+            updated = connection.execute("SELECT * FROM tasks WHERE taskId = ?", (task_id,)).fetchone()
+            if updated is None:
+                raise _not_found_error()
+            return _row_to_task(updated)
 
     async def submit_for_review(self, task_id: str, ctx: Mapping[str, object]) -> dict[str, object]:
         """Gate the primary root cause through P2 verification and move running -> awaiting_confirm.
@@ -273,6 +309,8 @@ class TaskService:
         `updatedAt`, and null report/verification/confirmation fields.
         """
         db = self._enabled_db()
+        if not isinstance(task_id, str) or not task_id:
+            raise _invalid_request("taskId must be a non-empty string")
         if not isinstance(ctx, Mapping) or not isinstance(ctx.get("report"), dict):
             raise _invalid_request("ctx.report must be an object")
         report = ctx["report"]
@@ -283,19 +321,6 @@ class TaskService:
         ctx_run_id = ctx.get("runId")
         if ctx_run_id is not None and (not isinstance(ctx_run_id, str) or not ctx_run_id):
             raise _invalid_request("ctx.runId must be a non-empty string")
-
-        task = self.get_task(task_id)
-        current = str(task["state"])
-        if ctx_run_id is not None and ctx_run_id != task["runId"]:
-            raise TaskError(
-                409,
-                4010,
-                "runId does not match task",
-                reason="conflict",
-                state=current,
-            )
-        if current != "running":
-            raise _invalid_state(current, "submitForReview requires state running")
 
         candidates = report["candidates"]
         candidate_zero = candidates[0]
@@ -322,31 +347,40 @@ class TaskService:
             verification.get("mainRootCauseVerified") is True
             and has_verifiable_evidence(candidate_zero, self._allowed_root)
         )
-        if not verified:
-            message = (
-                "primary root cause has no verifiable evidence refs"
-                if not ref_results
-                else "primary root cause evidence verification failed"
-            )
-            raise _invalid_state(
-                "running",
-                message,
-                reason="gate_rejected",
-                extra={"failedRefs": failed_refs},
-            )
 
-        now = self._clock()
-        with db.locked_connection() as connection:
-            row = connection.execute("SELECT state FROM tasks WHERE taskId = ?", (task_id,)).fetchone()
+        with db.immediate_transaction() as connection:
+            row = connection.execute("SELECT * FROM tasks WHERE taskId = ?", (task_id,)).fetchone()
             if row is None:
                 raise _not_found_error()
-            if row["state"] != "running":
-                raise _invalid_state(str(row["state"]), "submitForReview requires state running")
-            connection.execute(
+            current = str(row["state"])
+            if ctx_run_id is not None and ctx_run_id != row["runId"]:
+                raise TaskError(
+                    409,
+                    4010,
+                    "runId does not match task",
+                    reason="conflict",
+                    state=current,
+                )
+            if current != "running":
+                raise _invalid_state(current, "submitForReview requires state running")
+            if not verified:
+                message = (
+                    "primary root cause has no verifiable evidence refs"
+                    if not ref_results
+                    else "primary root cause evidence verification failed"
+                )
+                raise _invalid_state(
+                    "running",
+                    message,
+                    reason="gate_rejected",
+                    extra={"failedRefs": failed_refs},
+                )
+            now = self._clock()
+            cursor = connection.execute(
                 """
                 UPDATE tasks
                 SET state = 'awaiting_confirm', reportJson = ?, verificationJson = ?, updatedAt = ?
-                WHERE taskId = ?
+                WHERE taskId = ? AND state = 'running'
                 """,
                 (
                     json.dumps(outcome["report"], ensure_ascii=False),
@@ -355,7 +389,14 @@ class TaskService:
                     task_id,
                 ),
             )
-        return self.get_task(task_id)
+            if cursor.rowcount != 1:
+                latest = connection.execute("SELECT state FROM tasks WHERE taskId = ?", (task_id,)).fetchone()
+                state = str(latest["state"]) if latest is not None else current
+                raise _invalid_state(state, "submitForReview requires state running")
+            updated = connection.execute("SELECT * FROM tasks WHERE taskId = ?", (task_id,)).fetchone()
+            if updated is None:
+                raise _not_found_error()
+            return _row_to_task(updated)
 
     async def can_complete_task(self, task: object, verification_context: object) -> bool:
         """Pure gate predicate: awaiting_confirm + verified context + P2-verifiable primary evidence.
@@ -398,6 +439,8 @@ class TaskService:
         optionally `confirmedBy`). False, None, or a raised exception leaves the task unchanged.
         """
         db = self._enabled_db()
+        if not isinstance(task_id, str) or not task_id:
+            raise _invalid_request("taskId must be a non-empty string")
         if not isinstance(human_approval, dict):
             raise _invalid_request("humanApproval must be an object")
         if set(human_approval.keys()) - ALLOWED_HUMAN_APPROVAL_KEYS:
@@ -429,24 +472,32 @@ class TaskService:
         if not approved:
             raise _invalid_state(current, "human confirmation rejected", reason="approval_rejected")
 
-        now = self._clock()
         confirmed_by_value = identity or confirmed_by or confirmation_source
-        with db.locked_connection() as connection:
-            row = connection.execute("SELECT state FROM tasks WHERE taskId = ?", (task_id,)).fetchone()
+        with db.immediate_transaction() as connection:
+            row = connection.execute("SELECT * FROM tasks WHERE taskId = ?", (task_id,)).fetchone()
             if row is None:
                 raise _not_found_error()
-            if row["state"] != "awaiting_confirm":
-                raise _invalid_state(str(row["state"]), "confirmCompletion requires state awaiting_confirm")
-            connection.execute(
+            latest_state = str(row["state"])
+            if latest_state != "awaiting_confirm":
+                raise _invalid_state(latest_state, "confirmCompletion requires state awaiting_confirm")
+            now = self._clock()
+            cursor = connection.execute(
                 """
                 UPDATE tasks
                 SET state = 'completed', updatedAt = ?, confirmedAt = ?, confirmedBy = ?,
                     confirmationNote = ?, confirmationSource = ?
-                WHERE taskId = ?
+                WHERE taskId = ? AND state = 'awaiting_confirm'
                 """,
                 (now, now, confirmed_by_value, note, confirmation_source, task_id),
             )
-        return self.get_task(task_id)
+            if cursor.rowcount != 1:
+                latest = connection.execute("SELECT state FROM tasks WHERE taskId = ?", (task_id,)).fetchone()
+                state = str(latest["state"]) if latest is not None else latest_state
+                raise _invalid_state(state, "confirmCompletion requires state awaiting_confirm")
+            updated = connection.execute("SELECT * FROM tasks WHERE taskId = ?", (task_id,)).fetchone()
+            if updated is None:
+                raise _not_found_error()
+            return _row_to_task(updated)
 
     def heartbeat_scan(self, stale_after_ms: int, now_ms: int | None = None) -> dict[str, object]:
         """Mark only stale `running` tasks `interrupted`; never touches `awaiting_confirm` rows."""
@@ -457,7 +508,7 @@ class TaskService:
         now = self._clock() if now_ms is None else now_ms
         if not isinstance(now, int) or isinstance(now, bool):
             raise _invalid_request("nowMs must be an integer")
-        with self._db.locked_connection() as connection:
+        with self._db.immediate_transaction() as connection:
             rows = connection.execute(
                 "SELECT taskId, updatedAt FROM tasks WHERE state = 'running'"
             ).fetchall()
@@ -466,12 +517,23 @@ class TaskService:
                 for row in rows
                 if now - int(row["updatedAt"]) > stale_after_ms
             ]
+            transitioned = 0
             for task_id in stale_ids:
-                connection.execute(
+                cursor = connection.execute(
                     "UPDATE tasks SET state = 'interrupted', updatedAt = ? WHERE taskId = ? AND state = 'running'",
                     (now, task_id),
                 )
-        return {"transitioned": len(stale_ids), "disabled": False}
+                if cursor.rowcount != 1:
+                    latest = connection.execute(
+                        "SELECT state FROM tasks WHERE taskId = ?", (task_id,)
+                    ).fetchone()
+                    state = str(latest["state"]) if latest is not None else "unknown"
+                    raise _invalid_state(
+                        state,
+                        "heartbeat stale transition was superseded by a concurrent state change",
+                    )
+                transitioned += 1
+        return {"transitioned": transitioned, "disabled": False}
 
     def resume_task(
         self,
@@ -480,6 +542,8 @@ class TaskService:
     ) -> dict[str, object]:
         """Resume interrupted/failed -> running; `runId` and `sessionFile` stay immutable."""
         db = self._enabled_db()
+        if not isinstance(task_id, str) or not task_id:
+            raise _invalid_request("taskId must be a non-empty string")
         context: Mapping[str, object] = {} if ctx is None else ctx
         if not isinstance(context, Mapping):
             raise _invalid_request("ctx must be an object")
@@ -490,27 +554,30 @@ class TaskService:
         if session_id is not None and (not isinstance(session_id, str) or not session_id):
             raise _invalid_request("ctx.sessionId must be a non-empty string")
 
-        task = self.get_task(task_id)
-        current = str(task["state"])
-        if ctx_run_id is not None and ctx_run_id != task["runId"]:
-            raise TaskError(409, 4010, "runId is immutable", reason="conflict", state=current)
-        if current not in ("interrupted", "failed"):
-            raise _invalid_state(current, "resumeTask requires state interrupted or failed")
-
-        now = self._clock()
-        next_session_id = session_id if session_id is not None else task["sessionId"]
-        with db.locked_connection() as connection:
-            row = connection.execute("SELECT state FROM tasks WHERE taskId = ?", (task_id,)).fetchone()
+        with db.immediate_transaction() as connection:
+            row = connection.execute("SELECT * FROM tasks WHERE taskId = ?", (task_id,)).fetchone()
             if row is None:
                 raise _not_found_error()
-            if row["state"] not in ("interrupted", "failed"):
-                raise _invalid_state(str(row["state"]), "resumeTask requires state interrupted or failed")
+            current = str(row["state"])
+            if ctx_run_id is not None and ctx_run_id != row["runId"]:
+                raise TaskError(409, 4010, "runId is immutable", reason="conflict", state=current)
+            if current not in ("interrupted", "failed"):
+                raise _invalid_state(current, "resumeTask requires state interrupted or failed")
+            now = self._clock()
+            next_session_id = session_id if session_id is not None else row["sessionId"]
             # sessionFile is intentionally not updated: the original session file is immutable.
-            connection.execute(
-                "UPDATE tasks SET state = 'running', sessionId = ?, updatedAt = ? WHERE taskId = ?",
-                (next_session_id, now, task_id),
+            cursor = connection.execute(
+                "UPDATE tasks SET state = 'running', sessionId = ?, updatedAt = ? WHERE taskId = ? AND state = ?",
+                (next_session_id, now, task_id, current),
             )
-        return self.get_task(task_id)
+            if cursor.rowcount != 1:
+                latest = connection.execute("SELECT state FROM tasks WHERE taskId = ?", (task_id,)).fetchone()
+                state = str(latest["state"]) if latest is not None else current
+                raise _invalid_state(state, "resumeTask requires state interrupted or failed")
+            updated = connection.execute("SELECT * FROM tasks WHERE taskId = ?", (task_id,)).fetchone()
+            if updated is None:
+                raise _not_found_error()
+            return _row_to_task(updated)
 
     createTask = create_task
     getTask = get_task

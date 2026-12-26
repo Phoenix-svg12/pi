@@ -133,6 +133,57 @@ function isDiagnosticToolName(value: unknown): value is DiagnosticToolName {
 	return value === "log_parse" || value === "log_anomaly";
 }
 
+function isInteger(value: unknown): value is number {
+	return typeof value === "number" && Number.isInteger(value);
+}
+
+function toValidEvidenceRef(value: unknown): EvidenceRef | null {
+	if (!isRecord(value)) return null;
+	const kind = value.kind;
+	if (kind !== "log" && kind !== "metric" && kind !== "change") return null;
+	if (typeof value.source !== "string" || value.source.length === 0) return null;
+	if (typeof value.snippetHash !== "string" || !/^[0-9a-f]{64}$/.test(value.snippetHash)) return null;
+	if (typeof value.excerpt !== "string") return null;
+	if (value.verifiedExcerpt !== undefined && typeof value.verifiedExcerpt !== "string") return null;
+	if (!isRecord(value.locator)) return null;
+	const locator = value.locator;
+	if (!isInteger(locator.line) || locator.line < 1) return null;
+	const base = {
+		source: value.source,
+		snippetHash: value.snippetHash,
+		excerpt: value.excerpt,
+		...(value.verifiedExcerpt !== undefined ? { verifiedExcerpt: value.verifiedExcerpt } : {}),
+	};
+	if (kind === "log") return { ...base, kind, locator: { line: locator.line } };
+	if (kind === "metric") {
+		if (typeof locator.metric !== "string") return null;
+		if (!isRecord(locator.labels)) return null;
+		if (typeof locator.ts !== "string") return null;
+		return {
+			...base,
+			kind,
+			locator: { line: locator.line, metric: locator.metric, labels: locator.labels, ts: locator.ts },
+		};
+	}
+	if (typeof locator.commit !== "string") return null;
+	return { ...base, kind, locator: { line: locator.line, commit: locator.commit } };
+}
+
+function readLogSearchEvidenceRefs(result: unknown, toolName: string): EvidenceRef[] | undefined {
+	if (toolName !== "log_search") return undefined;
+	if (!isRecord(result) || !isRecord(result.details)) return undefined;
+	const details = result.details;
+	if (details.schemaVersion !== 1) return undefined;
+	if (!Array.isArray(details.evidenceRefs)) return undefined;
+	const refs: EvidenceRef[] = [];
+	for (const item of details.evidenceRefs) {
+		const ref = toValidEvidenceRef(item);
+		if (ref === null) return undefined;
+		refs.push(ref);
+	}
+	return refs;
+}
+
 function readDiagnosticDetails(result: unknown, toolName: string): DiagnosticToolDetails | undefined {
 	if (!isRecord(result) || !isRecord(result.details)) return undefined;
 	const details = result.details;
@@ -227,6 +278,18 @@ function classifyCall(
 			evidenceRefs: details.evidenceRefs,
 			timeoutAttempts: service.timeoutAttempts,
 		};
+	}
+	if (toolName === "log_search" && !isError) {
+		const logSearchRefs = readLogSearchEvidenceRefs(result, toolName);
+		if (logSearchRefs !== undefined) {
+			return {
+				status: "ok",
+				errorKind: "none",
+				circuitState: "closed",
+				evidenceRefs: logSearchRefs,
+				timeoutAttempts: 0,
+			};
+		}
 	}
 	if (isError) {
 		return { status: "error", errorKind: "contract", circuitState: "closed", evidenceRefs: [], timeoutAttempts: 0 };

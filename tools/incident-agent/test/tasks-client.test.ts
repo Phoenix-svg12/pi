@@ -537,4 +537,166 @@ describe("P8 policy and extension gate wiring", () => {
 		await harness.dispatch("agent_settled", { type: "agent_settled", aborted: false }, ctx);
 		expect(srv.requests).toHaveLength(0);
 	});
+
+	it("retries submission on a later agent_settled after a network failure", async () => {
+		const ws = trackWorkspace();
+		let taskCalls = 0;
+		const srv = await trackServer((request, response) => {
+			if (request.path === "/tasks") {
+				taskCalls += 1;
+				if (taskCalls === 1) {
+					response.destroy();
+					return;
+				}
+				sendJson(response, 200, { schemaVersion: 1, task: makeTask("task-test-run-1", "running") });
+				return;
+			}
+			if (request.path === "/tasks/task-test-run-1/submit-for-review") {
+				sendJson(response, 200, { schemaVersion: 1, task: makeTask("task-test-run-1", "awaiting_confirm") });
+				return;
+			}
+			sendJson(response, 500, { error: { code: 5000, message: "unexpected" } });
+		});
+		const { harness, ctx } = await startExtension(ws, {
+			baseUrl: srv.url,
+			mutate(raw) {
+				raw.features.P2_ENABLED = false;
+			},
+		});
+		await harness.dispatch("message_end", assistantMessageEvent(reportBlock(makeReport())), ctx);
+		await harness.dispatch("agent_settled", { type: "agent_settled", aborted: false }, ctx);
+		expect(srv.requests.map((request) => request.path)).toEqual(["/tasks"]);
+		await harness.dispatch("agent_settled", { type: "agent_settled", aborted: false }, ctx);
+		expect(srv.requests.map((request) => request.path)).toEqual([
+			"/tasks",
+			"/tasks",
+			"/tasks/task-test-run-1/submit-for-review",
+		]);
+	});
+
+	it("resets the pending report when a later assistant message is not a report", async () => {
+		const ws = trackWorkspace();
+		const srv = await trackServer((_request, response) => {
+			sendJson(response, 500, { error: { code: 5000, message: "unexpected" } });
+		});
+		const { harness, ctx } = await startExtension(ws, {
+			baseUrl: srv.url,
+			mutate(raw) {
+				raw.features.P2_ENABLED = false;
+			},
+		});
+		await harness.dispatch("message_end", assistantMessageEvent(reportBlock(makeReport())), ctx);
+		await harness.dispatch("message_end", assistantMessageEvent("plain follow-up without a report"), ctx);
+		await harness.dispatch("agent_settled", { type: "agent_settled", aborted: false }, ctx);
+		expect(srv.requests).toHaveLength(0);
+	});
+
+	it("skips submission when agent_settled is aborted and submits on a later normal settle", async () => {
+		const ws = trackWorkspace();
+		const srv = await trackServer((request, response) => {
+			if (request.path === "/tasks") {
+				sendJson(response, 200, { schemaVersion: 1, task: makeTask("task-test-run-1", "running") });
+				return;
+			}
+			if (request.path === "/tasks/task-test-run-1/submit-for-review") {
+				sendJson(response, 200, { schemaVersion: 1, task: makeTask("task-test-run-1", "awaiting_confirm") });
+				return;
+			}
+			sendJson(response, 500, { error: { code: 5000, message: "unexpected" } });
+		});
+		const { harness, ctx } = await startExtension(ws, {
+			baseUrl: srv.url,
+			mutate(raw) {
+				raw.features.P2_ENABLED = false;
+			},
+		});
+		await harness.dispatch("message_end", assistantMessageEvent(reportBlock(makeReport())), ctx);
+		await harness.dispatch("agent_settled", { type: "agent_settled", aborted: true }, ctx);
+		expect(srv.requests).toHaveLength(0);
+		await harness.dispatch("agent_settled", { type: "agent_settled", aborted: false }, ctx);
+		expect(srv.requests.map((request) => request.path)).toEqual([
+			"/tasks",
+			"/tasks/task-test-run-1/submit-for-review",
+		]);
+	});
+
+	it("allows a new report to submit after a gate rejection", async () => {
+		const ws = trackWorkspace();
+		let submitCalls = 0;
+		const srv = await trackServer((request, response) => {
+			if (request.path === "/tasks") {
+				sendJson(response, 200, { schemaVersion: 1, task: makeTask("task-test-run-1", "running") });
+				return;
+			}
+			if (request.path === "/tasks/task-test-run-1/submit-for-review") {
+				submitCalls += 1;
+				if (submitCalls === 1) {
+					sendJson(response, 409, {
+						error: {
+							code: 4010,
+							message: "primary root cause evidence verification failed",
+							reason: "gate_rejected",
+							state: "running",
+							failedRefs: [0],
+						},
+					});
+					return;
+				}
+				sendJson(response, 200, { schemaVersion: 1, task: makeTask("task-test-run-1", "awaiting_confirm") });
+				return;
+			}
+			sendJson(response, 500, { error: { code: 5000, message: "unexpected" } });
+		});
+		const { harness, ctx } = await startExtension(ws, {
+			baseUrl: srv.url,
+			mutate(raw) {
+				raw.features.P2_ENABLED = false;
+			},
+		});
+		await harness.dispatch("message_end", assistantMessageEvent(reportBlock(makeReport("first report"))), ctx);
+		await harness.dispatch("agent_settled", { type: "agent_settled", aborted: false }, ctx);
+		await harness.dispatch("message_end", assistantMessageEvent(reportBlock(makeReport("second report"))), ctx);
+		await harness.dispatch("agent_settled", { type: "agent_settled", aborted: false }, ctx);
+
+		const submitRequests = srv.requests.filter((request) => request.path.endsWith("/submit-for-review"));
+		expect(submitRequests).toHaveLength(2);
+		const summaries = submitRequests.map((request) => {
+			const body = request.json as { report: Record<string, unknown> };
+			const candidate = (body.report.candidates as Array<Record<string, unknown>>)[0];
+			return candidate.summary;
+		});
+		expect(summaries).toEqual(["first report", "second report"]);
+	});
+
+	it("does not start a second submission while one is already in flight", async () => {
+		const ws = trackWorkspace();
+		const srv = await trackServer((request, response, context) => {
+			if (request.path === "/tasks") {
+				context.after(100, () => {
+					sendJson(response, 200, { schemaVersion: 1, task: makeTask("task-test-run-1", "running") });
+				});
+				return;
+			}
+			if (request.path === "/tasks/task-test-run-1/submit-for-review") {
+				sendJson(response, 200, { schemaVersion: 1, task: makeTask("task-test-run-1", "awaiting_confirm") });
+				return;
+			}
+			sendJson(response, 500, { error: { code: 5000, message: "unexpected" } });
+		});
+		const { harness, ctx } = await startExtension(ws, {
+			baseUrl: srv.url,
+			mutate(raw) {
+				raw.features.P2_ENABLED = false;
+			},
+		});
+		await harness.dispatch("message_end", assistantMessageEvent(reportBlock(makeReport())), ctx);
+		await Promise.all([
+			harness.dispatch("agent_settled", { type: "agent_settled", aborted: false }, ctx),
+			harness.dispatch("agent_settled", { type: "agent_settled", aborted: false }, ctx),
+		]);
+		expect(srv.requests.map((request) => request.path)).toEqual([
+			"/tasks",
+			"/tasks/task-test-run-1/submit-for-review",
+		]);
+	});
 });

@@ -4,11 +4,12 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { EvidenceRef } from "../types.ts";
 
 export const EVIDENCE_INDEX_CUSTOM_TYPE = "incident-evidence-index";
-export const MAX_INDEX_REFS = 50;
+export const MAX_INDEX_REFS = 25;
 export const REEXAMINE_MARKER = "需重新取证";
 export const TASK_SECTION_HEADING = "## Incident Triage Task (fixed task layer)";
 
-const MAX_INDEX_EXCERPT_CHARS = 40;
+const MAX_INDEX_BYTES = 8192;
+const MAX_INDEX_EXCERPT_CHARS = 30;
 const MAX_CLAIMED_SCAN_FENCE = /```json\s*([\s\S]*?)```/gi;
 
 export interface EvidencePointer {
@@ -42,6 +43,10 @@ export interface EvidenceIndexInjection {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function utf8ByteLength(text: string): number {
+	return Buffer.byteLength(text, "utf8");
 }
 
 function isInteger(value: unknown): value is number {
@@ -189,31 +194,52 @@ export function extractClaimedPointers(messages: readonly AgentMessage[]): Evide
 	return [];
 }
 
+function indexRefLine(ref: EvidenceRef): string {
+	const refJson = JSON.stringify({
+		kind: ref.kind,
+		source: ref.source,
+		locator: ref.locator,
+		snippetHash: ref.snippetHash,
+	});
+	const excerpt = truncateChars(ref.excerpt.replace(/\s+/g, " ").trim(), MAX_INDEX_EXCERPT_CHARS);
+	return `L${ref.locator.line} ${refJson} | ${excerpt}`;
+}
+
 function buildEvidenceIndexMessage(
 	registryRefs: readonly EvidenceRef[],
 	claimedPointers: readonly EvidencePointer[],
 ): { content: string; details: EvidenceIndexDetails } {
 	const { missing } = reconcilePointers(registryRefs, claimedPointers);
-	const shown = registryRefs.slice(0, MAX_INDEX_REFS);
-	const lines: string[] = [`[incident evidence index] refs=${registryRefs.length} shown=${shown.length}`];
-	for (const ref of shown) {
-		const excerpt = truncateChars(ref.excerpt.replace(/\s+/g, " ").trim(), MAX_INDEX_EXCERPT_CHARS);
-		lines.push(`[${ref.kind}=${ref.source}:${ref.locator.line} hash=${ref.snippetHash.slice(0, 12)}] ${excerpt}`);
+	const totalRefs = registryRefs.length;
+	const allRefLines = registryRefs.slice(0, MAX_INDEX_REFS).map(indexRefLine);
+	const maxMissing = Math.min(missing.length, MAX_INDEX_REFS);
+	const missingLines = missing.slice(0, maxMissing).map((pointer) => `${REEXAMINE_MARKER}: ${pointer.source}:${pointer.line}`);
+
+	let shownRefCount = allRefLines.length;
+	let shownMissingCount = maxMissing;
+	const assemble = () => {
+		const lines: string[] = [`[incident evidence index] refs=${totalRefs} shown=${shownRefCount}`];
+		lines.push(...allRefLines.slice(0, shownRefCount));
+		if (totalRefs > shownRefCount) {
+			lines.push(`+${totalRefs - shownRefCount} more refs in registry (re-run log_search to re-fetch)`);
+		}
+		lines.push(...missingLines.slice(0, shownMissingCount));
+		return lines.join("\n");
+	};
+	let content = assemble();
+	while (utf8ByteLength(content) > MAX_INDEX_BYTES && (shownMissingCount > 0 || shownRefCount > 0)) {
+		if (shownMissingCount > 0) shownMissingCount -= 1;
+		else shownRefCount -= 1;
+		content = assemble();
 	}
-	if (registryRefs.length > shown.length) {
-		lines.push(`+${registryRefs.length - shown.length} more refs held in the run registry`);
-	}
-	const missingShown = missing.slice(0, MAX_INDEX_REFS);
-	for (const pointer of missingShown) {
-		lines.push(`${REEXAMINE_MARKER}: ${pointer.source}:${pointer.line}`);
-	}
+	const shownMissing = missing.slice(0, shownMissingCount);
 	const details: EvidenceIndexDetails = {
 		compactIndexVersion: 1,
-		refCount: registryRefs.length,
-		shownRefCount: shown.length,
-		missingPointers: missingShown.map((pointer) => ({ source: pointer.source, line: pointer.line })),
+		refCount: totalRefs,
+		shownRefCount,
+		missingPointers: shownMissing.map((pointer) => ({ source: pointer.source, line: pointer.line })),
 	};
-	return { content: lines.join("\n"), details };
+	return { content, details };
 }
 
 /**
@@ -254,7 +280,7 @@ export function buildTaskSection(caseId: string): string {
 		"- Search before reading: use log_search to locate keywords, then read or log_parse to inspect exact lines.",
 		"- Obey the P1 tool safety policy; L4 calls and non-interactive L3 writes are blocked. Never attempt to bypass policy or read outside the case directory.",
 		"- EvidenceRef format: kind (log | metric | change), source (relative logical path such as app.log with forward slashes), locator (line is 1-based; metric adds metric/labels/ts; change adds commit), snippetHash (lowercase hex SHA-256 of the normalized source line), excerpt (short summary). Never fabricate verifiedExcerpt.",
-		"- The injected evidence index lists pointers from tool results. If it marks a pointer 需重新取证, collect that evidence again before relying on it.",
+		"- The injected evidence index lists each ref with its complete locator and 64-char snippetHash so it can be copied verbatim into evidenceRefs. If it marks a pointer 需重新取证, collect that evidence again before relying on it.",
 		`- Final reply contract: reply with exactly one fenced \`\`\`json code block and no other prose. The JSON is {"schemaVersion":1,"caseId":"${caseId}","candidates":[...]}. candidates has 1..5 items in ranked order; each item has module, causeCode, confidence ("confirmed" or "speculative"), optional summary, and evidenceRefs (array of EvidenceRef).`,
 		"- Do not write files and do not call confirm; the final JSON message is the only report delivery.",
 	].join("\n");

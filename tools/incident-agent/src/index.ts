@@ -37,7 +37,8 @@ interface PolicyRuntime {
 	registry: EvidenceRegistry;
 	sessionId: string;
 	latestReport: Record<string, unknown> | undefined;
-	p8Submitted: boolean;
+	p8InFlight: boolean;
+	lastSubmittedReport: Record<string, unknown> | undefined;
 }
 
 type ExtensionState =
@@ -175,18 +176,24 @@ export default function incidentAgentExtension(pi: ExtensionAPI): void {
 		}
 		if (textParts.length === 0) return;
 		const extraction = extractReportFromAssistantText(textParts.join("\n"));
-		if (extraction.kind === "ok") state.runtime.latestReport = extraction.report;
+		state.runtime.latestReport = extraction.kind === "ok" ? extraction.report : undefined;
 	});
 
-	pi.on("agent_settled", async (_event, ctx) => {
+	pi.on("agent_settled", async (event, ctx) => {
 		if (state.kind !== "ready") return;
 		const runtime = state.runtime;
 		const config = runtime.config;
+		if (event.aborted) {
+			logP8({ event: "submit_for_review_skipped", reason: "aborted" });
+			return;
+		}
 		if (!config.features.P8_COMPLETION_GATE_ENABLED || !config.features.P8_TASK_STATE_ENABLED) return;
-		if (runtime.p8Submitted) return;
+		if (runtime.p8InFlight) return;
 		const report = runtime.latestReport;
 		if (report === undefined) return;
-		runtime.p8Submitted = true;
+		// Skip only a report object that already submitted successfully; failures and new reports retry.
+		if (runtime.lastSubmittedReport === report) return;
+		runtime.p8InFlight = true;
 		const sessionId = sessionIdOf(ctx) ?? runtime.sessionId;
 		const sessionFile = sessionFileOf(ctx);
 		try {
@@ -204,6 +211,7 @@ export default function incidentAgentExtension(pi: ExtensionAPI): void {
 				report,
 				{ writeLog: logP8 },
 			);
+			if (outcome.submitted === true) runtime.lastSubmittedReport = report;
 			logP8({
 				event: "submit_for_review_result",
 				submitted: outcome.submitted,
@@ -211,6 +219,8 @@ export default function incidentAgentExtension(pi: ExtensionAPI): void {
 			});
 		} catch (error) {
 			logP8({ event: "submit_for_review_failed", errorKind: describeError(error) });
+		} finally {
+			runtime.p8InFlight = false;
 		}
 	});
 
@@ -284,7 +294,8 @@ export default function incidentAgentExtension(pi: ExtensionAPI): void {
 				registry: createEvidenceRegistry(),
 				sessionId: sessionIdOf(ctx) ?? "unknown-session",
 				latestReport: undefined,
-				p8Submitted: false,
+				p8InFlight: false,
+				lastSubmittedReport: undefined,
 			},
 		};
 		logPolicy({
