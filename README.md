@@ -1,10 +1,29 @@
-# Incident Triage Agent —— 基于 Pi 的线上故障根因排查二次开发
+<p align="center">
+  <img src="docs/hero.jpg" width="100%" alt="Incident Triage Agent —— 基于 Pi 二次开发的线上故障根因排查 Agent">
+</p>
 
-[![Fork CI](https://github.com/Phoenix-svg12/pi/actions/workflows/fork-ci.yml/badge.svg?branch=main)](https://github.com/Phoenix-svg12/pi/actions/workflows/fork-ci.yml)
+<div align="center">
+
+[![Fork CI](https://github.com/Phoenix-svg12/pi/actions/workflows/fork-ci.yml/badge.svg?branch=main)](https://github.com/Phoenix-svg12/pi/actions/workflows/fork-ci.yml) [![fork of earendil-works/pi](https://img.shields.io/badge/fork%20of-earendil--works%2Fpi-1b2a49?style=flat-square&logo=github&logoColor=white)](https://github.com/earendil-works/pi) [![TypeScript](https://img.shields.io/badge/TypeScript-3178c6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org/) [![Python](https://img.shields.io/badge/Python-3776ab?style=flat-square&logo=python&logoColor=white)](https://www.python.org/) [![FastAPI](https://img.shields.io/badge/FastAPI-009688?style=flat-square&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/) [![License MIT](https://img.shields.io/badge/license-MIT-05c8a8?style=flat-square)](LICENSE)
+
+</div>
+
+- **是什么**：在 Pi 的 coding-agent 扩展机制上构建的**只读受限现场**线上故障根因排查 Agent —— TypeScript 扩展 + Python FastAPI 诊断服务。
+- **解决什么**：模型只用受控只读 / 搜索工具分析案例目录（`app.log` + NDJSON 指标 / 变更记录），输出带可验证证据指针（`EvidenceRef`）的结构化根因报告；工具调用四级权限、任务状态机与人工确认、上下文截断与证据索引、服务端三层证据校验。
+- **结果**：30 次真实模型运行 30/30 正常完成、0 污染、0 超时；开启上下文工程后输入 token 降低 43.3%。合成案例离线评测，非生产 benchmark。
 
 > **二次开发声明**：本仓库是开源项目 [`earendil-works/pi`](https://github.com/earendil-works/pi) 的二次开发 fork，**不是原创框架**。上游基线提交：`8c9aa787aa4c4f57491f692a10b56f9bd355732b`（`PI_UPSTREAM_BASE_SHA`），主开发分支：`main`（由 `feat/incident-triage` 经内部 PR 合入，上游基线保留在 `main` 之前的基线提交中可供对比）。下方保留了上游原始 README，本次新增的代码、服务与评测说明集中在 `tools/incident-agent/`、`tools/diag_service/`、`tools/eval/` 与 `docs/`。
 
-本 fork 在 Pi 的 coding-agent 扩展机制（jiti 直接加载 TypeScript 扩展、工具策略与上下文钩子）之上，构建了一个**只读受限现场的线上故障根因排查 Agent（Incident Triage）**：模型通过受控只读/搜索工具、自定义日志检索与 Python FastAPI 诊断服务分析案例目录（`app.log` + NDJSON 指标/变更记录），最终输出带可验证证据指针（`EvidenceRef`）的结构化根因报告。沙箱采用分支 **B**（无 Docker，应用层根路径与四级工具策略强制隔离，`P1_ENABLED` 始终为 `true`）。
+沙箱采用分支 **B**（无 Docker，应用层根路径与四级工具策略强制隔离，`P1_ENABLED` 始终为 `true`）。
+
+**快速导航**
+
+- [改造点与实现概览](#改造点与实现概览)
+- [真实评测摘要（合成案例，非生产 benchmark）](#真实评测摘要合成案例非生产-benchmark)
+- [目录、测试与运行](#目录测试与运行)
+- [非目标与延期项（诚实边界）](#非目标与延期项诚实边界)
+
+---
 
 ## 改造点与实现概览
 
@@ -77,9 +96,8 @@ pi -e tools/incident-agent/src/index.ts --no-extensions -p --mode json \
 - **P8 生产人工确认 TTY CLI**：延期。当前实现状态机、证据门禁与依赖注入确认接口；`confirmCompletion` 不暴露 HTTP 路由，也不注册给模型。
 - **知识检索层（RAG）**：明确未实现（N/A）。本项目的证据可靠性来自确定性的 `EvidenceRef` 三层位置与哈希校验，而非向量语义检索。
 
----
-
-## 上游原始 README（以下内容来自上游仓库原样保留）
+<details>
+<summary><b>上游原始 README（点击展开，原样保留自 <a href="https://github.com/earendil-works/pi">earendil-works/pi</a>）</b></summary>
 
 <p align="center">
   <a href="https://pi.dev">
@@ -93,7 +111,7 @@ pi -e tools/incident-agent/src/index.ts --no-extensions -p --mode json \
 
 > New issues and PRs from new contributors are auto-closed by default. Maintainers review auto-closed issues daily. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
-# Pi
+### Pi
 
 Pi is a minimal, extensible agent harness that you can make your own.
 
@@ -103,7 +121,7 @@ Pi ships with powerful defaults but skips features like sub-agents and plan mode
 
 Use Pi [interactively](packages/coding-agent/docs/usage.md), automate it in [print or JSON mode](packages/coding-agent/docs/cli.md), control it over [RPC](packages/coding-agent/docs/rpc.md), or build apps with the [Pi TypeScript SDK](packages/coding-agent/docs/sdk.md). See [OpenClaw](https://github.com/OpenClaw/OpenClaw) for a real-world integration.
 
-## Getting started
+#### Getting started
 
 Install the command-line interface:
 
@@ -136,7 +154,7 @@ For a built-in AI provider, run `/login` inside Pi to connect a subscription or 
 
 See the [documentation](https://pi.dev/docs/latest) for full setup and usage instructions, or [visit pi.dev](https://pi.dev) for demos.
 
-## Run with Nix
+#### Run with Nix
 
 ```bash
 nix run github:earendil-works/pi/stable
@@ -152,7 +170,7 @@ Nix builds are offline, so the bundled model data comes from a pi.dev model cata
 npm run update:model-catalog-pin
 ```
 
-## Packages
+#### Packages
 
 This monorepo contains the Pi CLI and its supporting libraries.
 
@@ -168,7 +186,7 @@ This monorepo contains the Pi CLI and its supporting libraries.
 
 For Slack/chat automation and workflows see [earendil-works/pi-chat](https://github.com/earendil-works/pi-chat).
 
-## Permissions & Containerization
+#### Permissions & Containerization
 
 Pi does not include a built-in permission system for restricting filesystem, process, network, or credential access. By default, it runs with the permissions of the user and process that launched it.
 
@@ -178,11 +196,11 @@ If you need stronger boundaries, containerize or sandbox Pi. See [packages/codin
 - **Plain Docker**: run the whole `pi` process in a local container for simple isolation.
 - **OpenShell**: run the whole `pi` process in a policy-controlled sandbox.
 
-## Contributing
+#### Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution guidelines and [AGENTS.md](AGENTS.md) for project-specific rules (for both humans and agents).  Longer term plans for Pi can also be found in [RFCs](https://rfc.earendil.com/keyword/pi).
 
-## Development
+#### Development
 
 ```bash
 npm install --ignore-scripts  # Install all dependencies without running lifecycle scripts
@@ -193,7 +211,7 @@ npm run check         # Lint, format, and type check
 ./pi-test.sh         # Run pi from sources (can be run from any directory)
 ```
 
-### Using local packages outside the monorepo
+##### Using local packages outside the monorepo
 
 Build every public package into one coherent local artifact set:
 
@@ -235,7 +253,7 @@ writes transitive overrides to `package.json` for npm or `pnpm-workspace.yaml`
 for pnpm. Keep the artifact directory available while installing or updating
 the consumer. Re-run both commands after changing Pi source.
 
-## Building standalone binaries from release source
+#### Building standalone binaries from release source
 
 GitHub releases include a versioned source archive covered by the release's `SHA256SUMS` file. Extract it and run the same build script used for the official standalone binaries:
 
@@ -248,7 +266,7 @@ cd "pi-${VERSION}"
 
 The archive includes release model data and native prebuilds. `--offline-model-data` uses that model data without refreshing provider catalogs. The script installs dependencies and builds the executable with its runtime assets; pass `--skip-install` if dependencies are already provided.
 
-## Supply-chain hardening
+#### Supply-chain hardening
 
 We treat npm dependency changes as reviewed code changes.
 
@@ -262,7 +280,7 @@ We treat npm dependency changes as reviewed code changes.
 - CI installs with `npm ci --ignore-scripts`, and a scheduled GitHub workflow runs `npm audit --omit=dev` plus `npm audit signatures --omit=dev`.
 - Install lock generation has an explicit allowlist for dependency lifecycle scripts; new lifecycle-script deps fail checks until reviewed.
 
-## Share your OSS coding agent sessions
+#### Share your OSS coding agent sessions
 
 If you use Pi or other coding agents for open source work, please share your sessions.
 
@@ -278,11 +296,11 @@ I regularly publish my own `pi-mono` work sessions here:
 
 - [badlogicgames/pi-mono on Hugging Face](https://huggingface.co/datasets/badlogicgames/pi-mono)
 
-## License
+#### License
 
 MIT
 
-### Forks and the Google AI Ultra plan sign-in
+##### Forks and the Google AI Ultra plan sign-in
 
 pi's Google AI Ultra plan sign-in uses a Google OAuth client that Google approved for pi only (`PI_GOOGLE_AI_ULTRA_CLIENT` in [`packages/coding-agent/src/core/client-identity.ts`](packages/coding-agent/src/core/client-identity.ts)). Forks and other apps built on pi's packages must register their own Google OAuth client and replace pi's. `@earendil-works/pi-ai` ships no client; see "OAuth Providers" in [`packages/ai/README.md`](packages/ai/README.md#oauth-providers).
 
@@ -291,3 +309,5 @@ pi's Google AI Ultra plan sign-in uses a Google OAuth client that Google approve
   <br /><br />
   <a href="https://exe.dev"><img src="packages/coding-agent/docs/images/exy.png" alt="Exy mascot" width="48" /><br />exe.dev</a>
 </p>
+
+</details>
